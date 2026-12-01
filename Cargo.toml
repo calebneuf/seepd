@@ -8,6 +8,9 @@ edition = "2024"
 rust-version = "1.91"
 license = "Apache-2.0"
 publish = false
+repository = "https://github.com/calebneuf/seepd"
+homepage = "https://github.com/calebneuf/seepd"
+authors = ["Caleb"]
 
 [workspace.dependencies]
 seepd-core = { path = "crates/seepd-core" }
@@ -58,3 +61,8 @@ dbg_macro = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

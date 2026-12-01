@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
 
 [dependencies]
 seepd-core.workspace = true
@@ -29,3 +32,13 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
+
+# Ship this binary in GitHub Releases even though it is not published to crates.io.
+[package.metadata.dist]
+dist = true
+
+[package.metadata.wix]
+upgrade-guid = "6368861D-2923-4210-8226-77D5F7F4BD25"
+path-guid = "2F24EDDD-D960-42B7-95A7-DAE47D590B27"
+license = false
+eula = false
