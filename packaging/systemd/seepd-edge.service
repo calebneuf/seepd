@@ -1,0 +1,37 @@
+# seepd edge as a systemd service: starts at boot, restarts if it stops.
+# Install steps are in packaging/systemd/README.md.
+
+[Unit]
+Description=seepd edge (pulls from the hub over a slow link)
+Documentation=https://github.com/calebneuf/seepd
+Wants=network-online.target
+After=network-online.target
+# Wait for the SSD when /var/lib/seepd is its mount point (no-op otherwise).
+RequiresMountsFor=/var/lib/seepd
+
+[Service]
+Type=simple
+User=seepd
+Group=seepd
+# Config and data live together; a relative data_dir resolves next to the config.
+Environment=SEEPD_CONFIG=/var/lib/seepd/seepd.toml
+WorkingDirectory=/var/lib/seepd
+ExecStart=/usr/local/bin/seepd edge
+Restart=always
+RestartSec=5
+# seepd is safe to kill at any time; give it a moment to close cleanly anyway.
+TimeoutStopSec=15
+
+# Hardening: seepd only needs its own data directory and the network.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/seepd
+
+[Install]
+WantedBy=multi-user.target

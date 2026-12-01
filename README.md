@@ -47,6 +47,10 @@ the current rate and ETA, and pause buttons. It needs no internet. It has no
 login yet; set `[edge.ui] listen = "127.0.0.1:8791"` on networks you don't
 trust.
 
+To start the edge at boot and survive power cuts (a van's normal state), use
+the systemd unit in [packaging/systemd](packaging/systemd/README.md). It
+covers a USB SSD for the data and a read-only SD card for the OS.
+
 seepd backs off on its own when your other traffic makes the link's latency
 climb (`[edge.adaptive]`), and `[[edge.schedule]]` windows can open it up
 overnight or shut it during work hours. See the design doc, section 4.

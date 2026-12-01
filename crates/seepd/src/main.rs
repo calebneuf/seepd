@@ -328,8 +328,29 @@ async fn run_edge(config: &Config) -> Result<()> {
     result
 }
 
+/// Resolves on Ctrl-C, or on SIGTERM (what systemd and Docker send) on Unix.
 async fn shutdown_signal() {
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        tracing::error!(%err, "cannot listen for Ctrl-C; shutting down");
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::error!(%err, "cannot listen for Ctrl-C; shutting down");
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    () = ctrl_c => {}
+                    _ = term.recv() => tracing::info!("SIGTERM received; shutting down"),
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "cannot listen for SIGTERM; Ctrl-C only");
+                ctrl_c.await;
+            }
+        }
     }
+    #[cfg(not(unix))]
+    ctrl_c.await;
 }

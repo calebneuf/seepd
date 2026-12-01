@@ -362,9 +362,40 @@ impl Edge {
                 .export(blob.hash, &target)
                 .await
                 .with_context(|| format!("writing {}", target.display()))?;
+            sync_file(&target)
+                .await
+                .with_context(|| format!("flushing {}", target.display()))?;
         }
+        sync_dir(&dir)
+            .await
+            .with_context(|| format!("flushing {}", dir.display()))?;
+        // Only now are the bytes and their names on disk, so a power cut after
+        // this line cannot leave a "complete" item with a short or missing file.
         self.set_item_state(item.id, "complete")?;
         tracing::info!(title = %item.title, path = %dir.display(), "complete");
         Ok(())
     }
+}
+
+/// Forces a file's contents to stable storage. Opened for writing (without
+/// truncating) because Windows refuses to flush a read-only handle.
+async fn sync_file(path: &std::path::Path) -> std::io::Result<()> {
+    tokio::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .await?
+        .sync_all()
+        .await
+}
+
+/// Forces a directory's entries (new file names) to stable storage. Windows
+/// cannot open directories this way and journals names itself, so it skips.
+async fn sync_dir(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        tokio::fs::File::open(path).await?.sync_all().await?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
