@@ -1,0 +1,83 @@
+//! Client for the running hub's local API.
+
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use reqwest::Response;
+use seepd_core::TaskSpec;
+use seepd_core::api::{ApiError, HubStatus, PairCode, TaskCreated};
+use serde::de::DeserializeOwned;
+
+pub struct HubClient {
+    http: reqwest::Client,
+    base: String,
+}
+
+impl HubClient {
+    /// `listen` is the hub's configured API address; a wildcard address is
+    /// reached through loopback.
+    pub fn new(mut listen: SocketAddr) -> Result<Self> {
+        if listen.ip().is_unspecified() {
+            listen.set_ip(match listen {
+                SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+                SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+            });
+        }
+        Ok(Self {
+            http: reqwest::Client::builder().build()?,
+            base: format!("http://{listen}"),
+        })
+    }
+
+    pub async fn status(&self) -> Result<HubStatus> {
+        let resp = self.http.get(self.url("/api/status")).send().await;
+        parse(self.check(resp)?).await
+    }
+
+    pub async fn pair(&self) -> Result<PairCode> {
+        let resp = self.http.post(self.url("/api/pair")).send().await;
+        parse(self.check(resp)?).await
+    }
+
+    pub async fn add_file(&self, path: &Path) -> Result<TaskCreated> {
+        let spec = TaskSpec {
+            module: "file".to_owned(),
+            args: vec![path.display().to_string()],
+            profile: None,
+            priority: Default::default(),
+            budget: None,
+        };
+        let resp = self
+            .http
+            .post(self.url("/api/tasks"))
+            .json(&spec)
+            .send()
+            .await;
+        parse(self.check(resp)?).await
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+
+    fn check(&self, resp: reqwest::Result<Response>) -> Result<Response> {
+        resp.with_context(|| {
+            format!(
+                "cannot reach the hub at {} (is `seepd hub` running?)",
+                self.base
+            )
+        })
+    }
+}
+
+async fn parse<T: DeserializeOwned>(resp: Response) -> Result<T> {
+    if resp.status().is_success() {
+        return resp.json().await.context("decoding hub reply");
+    }
+    let status = resp.status();
+    match resp.json::<ApiError>().await {
+        Ok(err) => bail!("hub: {}", err.error),
+        Err(_) => bail!("hub returned HTTP {status}"),
+    }
+}

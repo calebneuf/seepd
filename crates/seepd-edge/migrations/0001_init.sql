@@ -28,6 +28,7 @@ CREATE TABLE item_blobs (
     item_id    INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
     position   INTEGER NOT NULL,
     role       TEXT    NOT NULL,
+    name       TEXT    NOT NULL,
     hash       TEXT    NOT NULL,
     size       INTEGER NOT NULL CHECK (size >= 0),
     have_bytes INTEGER NOT NULL DEFAULT 0 CHECK (have_bytes BETWEEN 0 AND size),

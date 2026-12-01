@@ -2,6 +2,7 @@
 //!
 //! Every field has a default, so an empty file (or no file) is valid.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -14,8 +15,61 @@ use crate::units::{ByteSize, Rate};
 pub struct Config {
     /// Settings that apply to every role.
     pub general: GeneralConfig,
+    /// How hub and edge reach each other.
+    pub link: LinkConfig,
+    /// Settings used only by `seepd hub`.
+    pub hub: HubConfig,
     /// Settings used only by `seepd edge`.
     pub edge: EdgeConfig,
+}
+
+/// How hub and edge reach each other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinkConfig {
+    /// Connectivity mode.
+    pub mode: LinkMode,
+    /// Local UDP address to bind, e.g. `"0.0.0.0:7842"` for a fixed port you
+    /// can forward. Unset binds a random port on all interfaces.
+    pub bind: Option<SocketAddr>,
+}
+
+impl Default for LinkConfig {
+    fn default() -> Self {
+        Self {
+            mode: LinkMode::N0,
+            bind: None,
+        }
+    }
+}
+
+/// Connectivity mode for the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkMode {
+    /// Use the public iroh relays and DNS address lookup. Works through NAT
+    /// and CGNAT with no setup; relays only see encrypted traffic.
+    N0,
+    /// Direct connections only, no relays or lookup. For LAN or an existing
+    /// VPN where both sides can reach each other.
+    Direct,
+}
+
+/// Settings used only by `seepd hub`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HubConfig {
+    /// Address of the local management API. It has no authentication yet,
+    /// so keep it on loopback.
+    pub api_listen: SocketAddr,
+}
+
+impl Default for HubConfig {
+    fn default() -> Self {
+        Self {
+            api_listen: SocketAddr::from(([127, 0, 0, 1], 8790)),
+        }
+    }
 }
 
 /// Settings that apply to every role.
@@ -113,6 +167,17 @@ mod tests {
         assert_eq!(cfg.edge.max_rate, Rate(200_000));
         assert_eq!(cfg.edge.quota, EdgeConfig::default().quota);
         assert_eq!(cfg.general, GeneralConfig::default());
+    }
+
+    #[test]
+    fn link_and_hub_sections() {
+        let cfg = Config::from_toml_str(
+            "[link]\nmode = \"direct\"\nbind = \"0.0.0.0:7842\"\n[hub]\napi_listen = \"127.0.0.1:9000\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.link.mode, LinkMode::Direct);
+        assert_eq!(cfg.link.bind, Some(SocketAddr::from(([0, 0, 0, 0], 7842))));
+        assert_eq!(cfg.hub.api_listen.port(), 9000);
     }
 
     #[test]

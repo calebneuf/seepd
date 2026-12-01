@@ -1,76 +1,171 @@
 //! The hub role: runs source modules, transforms content into small
 //! artifacts, and publishes them for edges to seep.
 //!
-//! Milestone M0 only prepares storage and waits for shutdown; the task queue,
-//! module host, and link listener arrive in later milestones.
+//! Milestone M1 supports one module, `file`: publish a local file as-is.
+
+mod api;
+mod blob_events;
+mod control;
+mod state;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::sync::Arc;
 
+use anyhow::{Context, Result};
+use iroh_blobs::BlobsProtocol;
+use iroh_blobs::store::fs::FsStore;
 use seepd_core::Config;
+use seepd_link::{BLOBS_ALPN, CONTROL_ALPN};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+pub use state::{Hub, PAIR_TICKET_TTL};
 
 /// Database migrations, oldest first. Append only.
 const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
 
-/// File name of the hub database inside the data directory.
-pub const DB_FILE: &str = "hub.db";
+/// The hub's directory inside the data dir.
+pub const DIR: &str = "hub";
 
-/// Errors that stop the hub.
-#[derive(Debug, thiserror::Error)]
-pub enum HubError {
-    /// The data directory could not be created.
-    #[error("cannot create data directory {path}")]
-    DataDir {
-        /// Directory that failed.
-        path: PathBuf,
-        /// Underlying I/O error.
-        source: std::io::Error,
-    },
-    /// The database could not be opened or migrated.
-    #[error("hub database")]
-    Db(#[from] seepd_db::DbError),
+/// A started hub. Call [`RunningHub::shutdown`] to stop it cleanly.
+pub struct RunningHub {
+    /// Shared state, for in-process callers such as tests.
+    pub state: Arc<Hub>,
+    /// Where the local API is listening.
+    pub api_addr: SocketAddr,
+    router: iroh::protocol::Router,
+    api_stop: oneshot::Sender<()>,
+    api_task: JoinHandle<std::io::Result<()>>,
+}
+
+impl RunningHub {
+    /// Opens storage, binds the endpoint and API, and starts serving.
+    pub async fn start(config: &Config) -> Result<Self> {
+        let dir = std::path::absolute(config.general.data_dir.join(DIR))?;
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("creating data directory {}", dir.display()))?;
+
+        let db = seepd_db::open(&dir.join("hub.db"), MIGRATIONS).context("opening hub database")?;
+        let key = seepd_link::identity::load_or_create(&dir.join("node.key"))?;
+        let store = FsStore::load(dir.join("blobs"))
+            .await
+            .context("opening blob store")?;
+        let endpoint = seepd_link::bind(&config.link, key).await?;
+
+        let state = Arc::new(Hub::new(db, store.clone(), endpoint.clone())?);
+        let blobs = BlobsProtocol::new(&store, Some(blob_events::blob_events(state.clone())));
+        let router = iroh::protocol::Router::builder(endpoint)
+            .accept(BLOBS_ALPN, blobs)
+            .accept(CONTROL_ALPN, control::ControlProtocol(state.clone()))
+            .spawn();
+
+        let listener = tokio::net::TcpListener::bind(config.hub.api_listen)
+            .await
+            .with_context(|| format!("binding API on {}", config.hub.api_listen))?;
+        let api_addr = listener.local_addr()?;
+        let (api_stop, stop_rx) = oneshot::channel();
+        let app = api::router(state.clone());
+        let api_task = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    stop_rx.await.ok();
+                })
+                .await
+        });
+
+        tracing::info!(node_id = %state.node_id(), api = %api_addr, "hub ready");
+        Ok(Self {
+            state,
+            api_addr,
+            router,
+            api_stop,
+            api_task,
+        })
+    }
+
+    /// Stops serving and flushes storage.
+    pub async fn shutdown(self) -> Result<()> {
+        self.api_stop.send(()).ok();
+        self.api_task.await??;
+        // Also shuts down the blob store (BlobsProtocol::shutdown).
+        self.router.shutdown().await?;
+        tracing::info!("hub stopped");
+        Ok(())
+    }
 }
 
 /// Runs the hub until `shutdown` completes.
-pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<(), HubError> {
-    let data_dir = &config.general.data_dir;
-    std::fs::create_dir_all(data_dir).map_err(|source| HubError::DataDir {
-        path: data_dir.clone(),
-        source,
-    })?;
-
-    let db_path = data_dir.join(DB_FILE);
-    let _db = seepd_db::open(&db_path, MIGRATIONS)?;
-    tracing::info!(db = %db_path.display(), "hub ready");
-
+pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<()> {
+    let hub = RunningHub::start(config).await?;
     shutdown.await;
-    tracing::info!("hub stopped");
-    Ok(())
+    hub.shutdown().await
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use seepd_core::LinkMode;
+
     use super::*;
 
-    #[tokio::test]
-    async fn creates_data_dir_and_schema() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_config(root: &std::path::Path) -> Config {
         let mut config = Config::default();
-        config.general.data_dir = dir.path().join("nested").join("data");
+        config.general.data_dir = root.to_path_buf();
+        config.link.mode = LinkMode::Direct;
+        config.link.bind = Some("127.0.0.1:0".parse().unwrap());
+        config.hub.api_listen = "127.0.0.1:0".parse().unwrap();
+        config
+    }
 
-        run(&config, async {}).await.unwrap();
+    #[tokio::test]
+    async fn publishes_files_to_feed_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let file = dir.path().join("hello.txt");
+        std::fs::write(&file, b"hello seep").unwrap();
 
-        let conn = seepd_db::open(&config.general.data_dir.join(DB_FILE), MIGRATIONS).unwrap();
-        assert_eq!(seepd_db::schema_version(&conn).unwrap(), MIGRATIONS.len());
-        conn.execute(
-            "INSERT INTO tasks (module, priority) VALUES ('folder', 5)",
-            [],
-        )
-        .unwrap();
-        let bad = conn.execute(
-            "INSERT INTO tasks (module, priority) VALUES ('folder', 12)",
-            [],
+        let hub = RunningHub::start(&config).await.unwrap();
+        let node_id = hub.state.node_id();
+        let (_, item_id) = hub.state.ingest_file(&file).await.unwrap();
+        let feed = hub.state.feed(0, 10, Duration::ZERO).await.unwrap();
+        assert_eq!(feed.len(), 1);
+        assert_eq!(feed[0].item_id, item_id);
+        assert_eq!(feed[0].blobs[0].name, "hello.txt");
+        assert_eq!(feed[0].total_size(), 10);
+        hub.shutdown().await.unwrap();
+
+        // Same identity and data after a restart.
+        let hub = RunningHub::start(&config).await.unwrap();
+        assert_eq!(hub.state.node_id(), node_id);
+        assert_eq!(
+            hub.state.feed(0, 10, Duration::ZERO).await.unwrap().len(),
+            1
         );
-        assert!(bad.is_err(), "priority CHECK constraint must hold");
+        assert!(
+            hub.state.ingest_file(dir.path()).await.is_err(),
+            "directories are rejected"
+        );
+        hub.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn feed_long_poll_wakes_on_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let file = dir.path().join("a.bin");
+        std::fs::write(&file, [7u8; 100]).unwrap();
+        let hub = RunningHub::start(&config).await.unwrap();
+
+        let state = hub.state.clone();
+        let waiter = tokio::spawn(async move { state.feed(0, 10, Duration::from_secs(20)).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let started = Instant::now();
+        hub.state.ingest_file(&file).await.unwrap();
+        let got = waiter.await.unwrap().unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        hub.shutdown().await.unwrap();
     }
 }

@@ -1,9 +1,24 @@
 //! The link between hub and edge.
 //!
-//! Today this crate holds the rate controller. The iroh transport, pairing,
-//! and control RPC land here in milestone M1, behind this crate's API so the
-//! rest of seepd never depends on iroh directly.
+//! Everything that touches iroh lives behind this crate's API, so the rest of
+//! seepd is insulated from iroh's fast-moving interfaces:
+//!
+//! - [`identity`]: each node's persistent key.
+//! - [`endpoint`]: binding an iroh endpoint from config.
+//! - [`proto`]: the small JSON control protocol on [`CONTROL_ALPN`].
+//! - [`ticket`]: one-time pairing tickets.
+//! - [`rate`]: the token bucket behind the hard rate cap.
+//!
+//! Bulk data moves with `iroh-blobs` on [`BLOBS_ALPN`]: BLAKE3-verified,
+//! resumable transfers.
 
+pub mod endpoint;
+pub mod identity;
+pub mod proto;
 pub mod rate;
+pub mod ticket;
 
+pub use endpoint::{BLOBS_ALPN, CONTROL_ALPN, bind};
+pub use iroh::{Endpoint, EndpointAddr, EndpointId};
 pub use rate::TokenBucket;
+pub use ticket::PairTicket;

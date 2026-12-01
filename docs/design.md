@@ -50,7 +50,8 @@ Two roles, one codebase:
 ```
 seepd hub    # fast-link machine: runs modules, transcodes, stores blobs
 seepd edge   # slow-link machine: pulls blobs, serves local UI
-seepd ctl    # CLI client for either (add task, status, pause, ...)
+seepd hub add|pair|status    # talk to the running hub (local API)
+seepd edge pair|status       # pair once; read seep progress
 ```
 
 ### 3.1 Hub
@@ -99,23 +100,31 @@ Built on **iroh** (Rust, QUIC-based peer-to-peer):
 - **Control plane:** a small versioned RPC (serde-encoded) on its own QUIC
   ALPN, for tasks, feed, and status.
 
-**(open)** iroh's API has moved quickly; pin a version and wrap it behind
-`seepd-link` so the rest of the code never touches iroh directly.
+**Risk:** iroh-blobs 0.10x describes itself as not yet production quality.
+seepd pins exact minor versions (iroh 1.5, iroh-blobs 0.105) and keeps them
+behind `seepd-link` and two small edge/hub modules, so the rest of the code never
+touches iroh directly and an upgrade stays contained.
 
-### 3.4 Hub RPC sketch
+### 3.4 Control protocol
+
+Edge → hub over `seepd/control/1`: one JSON request and one JSON reply per
+QUIC stream (implemented in M1):
 
 ```
-tasks.create   {module, args, profile, priority, budget} -> {task_id, estimate}
-tasks.list     {state?}                                  -> [Task]
-tasks.cancel   {task_id}
-feed.next      {cursor}            (long-poll)            -> [Manifest], cursor
-status.get                                                -> HubStatus
+pair      {secret, name}             -> ok        only request allowed before pairing
+set_rate  {rate}                     -> ok        hub paces this edge's blobs at `rate`
+feed      {after, limit, wait_secs}  -> feed {manifests}   long-poll, max 25 s
 
-Manifest = {item_id, title, kind, metadata, thumb: Hash, blobs: [Hash]}
+Manifest = {cursor, item_id, title, kind, blobs: [{role, name, hash, size}]}
 ```
 
-Bytes (thumbnails, media, bundles) are fetched separately through
+Planned: `tasks.create` from the edge (with a size/ETA estimate), task list
+and cancel, thumbnails. Bytes are always fetched separately through
 `iroh-blobs` by hash.
+
+The hub also serves a **local** JSON API (`127.0.0.1:8790` by default) used by
+`seepd hub add|pair|status`, and later the web UI. It has no authentication
+yet, which is why it binds to loopback.
 
 Metadata and thumbnails are fetched first and are tiny, so the edge UI can
 show "coming soon" items long before their bytes arrive.
@@ -125,6 +134,9 @@ show "coming soon" items long before their bytes arrive.
 Three layers, cheapest first:
 
 1. **Hard cap**: token bucket, e.g. `max_rate = 350kbps`. Always on.
+   Enforced by the **hub**: the edge announces its rate, and the hub waits on
+   that edge's bucket before sending each ~16 KiB chunk group. Pacing at the
+   sender keeps the dish's queue short; pausing at the receiver could not.
 2. **Schedules**: e.g. full speed 23:00-07:00, capped during the day.
 3. **Adaptive yield (LEDBAT-style, RFC 6817 ideas)**: when RTT climbs above
    the idle baseline, someone else is using the link and queues are filling,
@@ -134,7 +146,7 @@ Three layers, cheapest first:
    iroh builds on, allows plugging one in), so it reacts per packet rather
    than per request.
 
-Plus manual controls: `seepd ctl pause 2h`, and a big Pause button in the UI.
+Plus manual controls: `seepd edge pause 2h` (planned), and a big Pause button in the UI.
 
 Optional **Starlink telemetry** module: the dish exposes local stats
 (throughput, outages, obstruction). If available, seepd can pause during
@@ -240,10 +252,10 @@ at roughly 2x the size.
 A task is the unit you hand to seepd:
 
 ```
-seepd ctl add jellyfin "Series Name" --profile video-480p --next 3
-seepd ctl add podcast https://example.org/feed.xml --keep 10
-seepd ctl add url https://example.org/article --profile article-readable
-seepd ctl add search "golang context cancellation" --results 8
+seepd hub add jellyfin "Series Name" --profile video-480p --next 3
+seepd hub add podcast https://example.org/feed.xml --keep 10
+seepd hub add url https://example.org/article --profile article-readable
+seepd hub add search "golang context cancellation" --results 8
 ```
 
 Fields: `module`, `args`, `profile`, `priority` (0-9), `budget` (max bytes),
@@ -285,7 +297,7 @@ crates/
   seepd-edge/      # seeper, library, eviction
   seepd-web/       # axum UI shared by hub and edge
   seepd-modules/   # built-in modules (folder, podcast, jellyfin, ...)
-  seepd/           # the binary: `seepd hub|edge|ctl`
+  seepd/           # the binary: `seepd hub|edge|config`
 ```
 
 `seepd-core` must never depend on a module crate. Crates are added when the
@@ -457,3 +469,6 @@ its allow-list and the code expires.
    without a central server? (Options: hub-generated ticket shown as QR,
    short code via iroh's DNS/pkarr discovery, or the user's own relay.)
 4. Watch-state sync back to Jellyfin/Plex (mark as watched upstream)?
+5. The edge currently keeps finished items twice: in the blob store and as a
+   plain file in the library. Drop the blob after export (loses dedupe and
+   re-serving), or serve the library straight from the store?

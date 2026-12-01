@@ -1,6 +1,6 @@
 [package]
 name = "seepd-link"
-description = "The seepd link layer: rate control now, iroh transport and pairing next."
+description = "The seepd link layer: identity, iroh endpoint, control protocol, pairing, rate control."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,17 @@ publish.workspace = true
 
 [dependencies]
 seepd-core.workspace = true
+
+anyhow.workspace = true
+data-encoding.workspace = true
+getrandom.workspace = true
+iroh.workspace = true
+iroh-blobs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

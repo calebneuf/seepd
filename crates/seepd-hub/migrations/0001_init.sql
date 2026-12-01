@@ -31,7 +31,8 @@ CREATE TABLE items (
 CREATE TABLE item_blobs (
     item_id  INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
-    role     TEXT    NOT NULL,                    -- thumb, media, subtitle, page, ...
+    role     TEXT    NOT NULL,                    -- file, media, thumb, subtitle, ...
+    name     TEXT    NOT NULL,                    -- file name on the edge
     hash     TEXT    NOT NULL,
     size     INTEGER NOT NULL CHECK (size >= 0),
     PRIMARY KEY (item_id, position)

@@ -16,7 +16,9 @@ Thanks for helping. A few ground rules keep seepd healthy.
 - Small crates with clear boundaries. `seepd-core` must not depend on any
   module crate.
 - Every public item has a doc comment. No `unwrap()`/`expect()` outside tests
-  and startup; use `anyhow` in binaries and `thiserror` in libraries.
+  and startup. Use `thiserror` for error types other crates match on
+  (`seepd-core`, `seepd-db`); role and glue crates (`seepd-link`, `seepd-hub`,
+  `seepd-edge`, the binary) use `anyhow` with `.context(...)`.
 - No `unsafe` without a `// SAFETY:` comment and a maintainer's review.
 - Tests for new behavior. Network and link behavior is tested with simulated
   slow/lossy links, not real services.

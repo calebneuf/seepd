@@ -24,6 +24,26 @@ pub struct ParseUnitError {
 #[serde(try_from = "String", into = "String")]
 pub struct ByteSize(pub u64);
 
+impl ByteSize {
+    /// Approximate, human-friendly form for display, e.g. `"1.4 GB"`.
+    /// Unlike `Display`, this does not round-trip.
+    #[must_use]
+    pub fn human(self) -> String {
+        const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
+        let mut value = self.0 as f64;
+        let mut unit = 0;
+        while value >= 1000.0 && unit < UNITS.len() - 1 {
+            value /= 1000.0;
+            unit += 1;
+        }
+        if unit == 0 {
+            format!("{} B", self.0)
+        } else {
+            format!("{value:.1} {}", UNITS[unit])
+        }
+    }
+}
+
 /// A data rate in **bits** per second.
 ///
 /// Accepts `bps`, `kbps`, `Mbps`, and `Gbps` (decimal, case-insensitive).
@@ -117,10 +137,10 @@ fn format_with_units(
     units: &[(&str, u64)],
     base: &str,
 ) -> fmt::Result {
-    if value != 0 {
-        if let Some((name, m)) = units.iter().find(|(_, m)| value % m == 0) {
-            return write!(f, "{}{name}", value / m);
-        }
+    if value != 0
+        && let Some((name, m)) = units.iter().find(|(_, m)| value.is_multiple_of(*m))
+    {
+        return write!(f, "{}{name}", value / m);
     }
     write!(f, "{value}{base}")
 }
@@ -213,6 +233,13 @@ mod tests {
             "rates need an explicit unit"
         );
         assert!("99999999999999999999TB".parse::<ByteSize>().is_err());
+    }
+
+    #[test]
+    fn human_sizes() {
+        assert_eq!(ByteSize(999).human(), "999 B");
+        assert_eq!(ByteSize(1_450_000).human(), "1.4 MB");
+        assert_eq!(ByteSize(2_000_000_000).human(), "2.0 GB");
     }
 
     #[test]

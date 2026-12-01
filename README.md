@@ -10,20 +10,39 @@ using for real work.
 
 You give seepd a task. It seeps on it. Later, it is just there.
 
-> Status: **early skeleton (M0).** The binary starts, reads config, and
-> prepares its databases; nothing seeps yet. See [docs/design.md](docs/design.md)
-> and [ROADMAP.md](ROADMAP.md).
+> Status: **M1, early.** A hub can publish files and a paired edge seeps them
+> down, rate-capped, verified, and resumable. No transcoding, modules, or UI
+> yet. Built on young networking libraries; not for important data. See
+> [docs/design.md](docs/design.md) and [ROADMAP.md](ROADMAP.md).
 
-## Build
+## Try it
 
-Requires Rust 1.85 or newer.
+Requires Rust 1.91 or newer.
 
 ```sh
 cargo build --release
-./target/release/seepd config init   # writes seepd.toml with defaults
-./target/release/seepd hub           # or: seepd edge
-cargo test
 ```
+
+On the **hub** (home server):
+
+```sh
+seepd hub                     # keep running
+seepd hub pair                # prints: seepd edge pair seepd1...
+seepd hub add file ./talk.webm
+```
+
+On the **edge** (the Pi):
+
+```sh
+seepd edge pair seepd1...     # once
+seepd edge                    # keep running; seeps in the background
+seepd edge status             # progress; files land in data/edge/library/
+```
+
+By default hub and edge find each other through iroh's public relays and
+DNS lookup, so no port forwarding is needed. Set `[link] mode = "direct"` to
+use only direct connections (LAN or your own VPN). `seepd config init` writes
+a config with every option.
 
 ## Why
 

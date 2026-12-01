@@ -9,6 +9,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+pub use rusqlite;
 pub use rusqlite::Connection;
 
 /// Errors from opening or migrating a database.

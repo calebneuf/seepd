@@ -2,22 +2,25 @@
 
 Small, shippable milestones. Each one is useful on its own.
 
-## M0: Skeleton
-- Cargo workspace (crates per design doc), `seepd hub|edge|ctl` subcommands,
+## M0: Skeleton ✅
+- Cargo workspace (crates per design doc), `seepd hub|edge|config` subcommands,
   TOML config, SQLite schema
 - CI: fmt, clippy, test, cross-compile for x86_64/aarch64 Linux and Windows
 
-## M1: Seep a file
+## M1: Seep a file ✅
 - iroh endpoint on both sides, manual pairing by ticket
-- Hub blob store + manifest feed
-- Edge seeper with resume, hash verify, hard rate cap
-- `seepd ctl add file <path>` on hub, file appears on edge
-- **Proves the core: survives pulling the plug mid-transfer.**
+- Hub blob store + manifest feed (long-poll)
+- Edge seeper with resume, hash verify, hard rate cap (paced by the hub)
+- `seepd hub add file <path>`, file appears in the edge library
+- Tested: transfer stopped mid-way resumes and completes with identical bytes.
+- Not yet tested: hard kill / power loss mid-write, real Starlink link,
+  public relays.
 
 ## M2: Politeness
 - Schedules, pause/resume
 - Adaptive RTT-based yield
-- Live rate/ETA in `seepd ctl status`
+- Live rate/ETA in `seepd edge status`
+- Kill-the-process and lossy-link tests (simulated latency and drops)
 
 ## M3: Edge UI + first media
 - LAN web UI: library, player, queue, progress
