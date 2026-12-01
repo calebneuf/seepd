@@ -1,0 +1,19 @@
+# Build output
+/target/
+/bin/
+/dist/
+
+# Local runtime data and config
+/data/
+*.db
+*.db-wal
+*.db-shm
+seepd.local.toml
+.env
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

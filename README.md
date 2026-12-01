@@ -1,1 +1,69 @@
 # seepd
+
+**A trickle-sync media and data daemon for slow, metered, or intermittent links.**
+
+seepd lets a well-connected machine (the **hub**) do the heavy lifting, fetching,
+transcoding, and compressing content, while a small machine on a slow link
+(the **edge**, e.g. a Raspberry Pi in a van on a 512 kbps satellite plan) slowly
+*seeps* the results down in the background, using only bandwidth you are not
+using for real work.
+
+You give seepd a task. It seeps on it. Later, it is just there.
+
+> Status: **design phase.** No runnable code yet. See [docs/design.md](docs/design.md)
+> and [ROADMAP.md](ROADMAP.md).
+
+## Why
+
+Low-tier satellite and cellular plans (for example ~500 kbps "standby" tiers)
+are plenty for SSH, git, chat, email, and docs, but useless for streaming.
+Over a day, though, 500 kbps is roughly **5 GB**. If something fetches,
+compresses, and queues content ahead of time, that is hours of watchable
+video, plus podcasts, articles, package caches, and offline reference material.
+
+## How it works
+
+```
+   ┌──────────── HUB (home server / VPS, fast link) ────────────┐
+   │  sources ──► fetch ──► transcode/compress ──► blob store    │
+   │  (your Jellyfin, your Plex, RSS, podcasts, URLs, ...)       │
+   └────────────────────────────┬────────────────────────────────┘
+                                │  encrypted P2P QUIC (iroh), NAT-traversing
+                                │  resumable, rate-limited, pull-only
+   ┌────────────────────────────▼────────────────────────────────┐
+   │  EDGE (Raspberry Pi, slow link)                              │
+   │  seeper (pulls blobs when link is idle)  ──► local library   │
+   │  web UI on LAN: watch, read, listen, queue new tasks         │
+   └──────────────────────────────────────────────────────────────┘
+```
+
+- **Hub** runs source modules, transcodes to small, efficient formats
+  (e.g. AV1/HEVC video + Opus audio at a per-task bitrate budget), and stores
+  results as content-addressed (BLAKE3) blobs.
+- **Edge** pulls blobs in priority order, yields bandwidth the moment you
+  start using the link, survives dropouts, and serves everything locally on
+  your LAN.
+- **Tasks** are tiny requests ("grab this playlist at 360p", "mirror these
+  podcasts", "fetch this article") sent from edge to hub. The hub does the
+  work; the edge seeps the result.
+
+## What seepd is not
+
+- Not a piracy tool. seepd ships **no** module that circumvents DRM or access
+  controls, and it is designed for content **you already have the right to
+  access**: your own media server, public feeds, public domain archives.
+- Not a hosted service. You run both ends. Nothing is shared between users.
+
+See [docs/legal-posture.md](docs/legal-posture.md) for the full policy.
+
+## Docs
+
+- [Design](docs/design.md): architecture, transport, bandwidth math, modules
+- [Legal posture](docs/legal-posture.md): what the project will and will not ship
+- [Roadmap](ROADMAP.md)
+- [Contributing](CONTRIBUTING.md)
+
+## License
+
+[Apache License 2.0](LICENSE). The name "seepd" is not licensed for use by
+forks or derived products to imply endorsement (see section 6 of the license).
