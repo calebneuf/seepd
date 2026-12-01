@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use seepd_core::{ByteSize, Config};
+use seepd_core::{ByteSize, Config, HumanDuration, Rate};
 use seepd_link::PairTicket;
 use tracing_subscriber::EnvFilter;
 
@@ -80,8 +80,16 @@ enum EdgeCommand {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Show what has been seeped so far.
+    /// Show what has been seeped so far, link rate, and ETA.
     Status,
+    /// Pause seeping, e.g. `seepd edge pause 2h`. No duration pauses until
+    /// `seepd edge resume`. Takes effect within a few seconds.
+    Pause {
+        /// How long, like `30m`, `2h`, `1h30m`.
+        duration: Option<HumanDuration>,
+    },
+    /// Resume after a pause.
+    Resume,
 }
 
 #[derive(Debug, Subcommand)]
@@ -163,6 +171,17 @@ async fn edge_command(config_path: &Path, cmd: EdgeCommand) -> Result<()> {
             println!("paired with hub {}", ticket.hub.id);
         }
         EdgeCommand::Status => print_edge_status(&seepd_edge::status(&config)?),
+        EdgeCommand::Pause { duration } => {
+            seepd_edge::pause(&config, duration.map(|d| d.0))?;
+            match duration {
+                Some(d) => println!("paused for {d}"),
+                None => println!("paused until `seepd edge resume`"),
+            }
+        }
+        EdgeCommand::Resume => {
+            seepd_edge::resume(&config)?;
+            println!("resumed");
+        }
     }
     Ok(())
 }
@@ -173,6 +192,42 @@ fn print_edge_status(status: &seepd_edge::EdgeStatus) {
         None => println!("hub: not paired (run `seepd edge pair <ticket>`)"),
     }
     println!("library: {}", status.library.display());
+    match status.paused_until {
+        Some(seepd_edge::PAUSED_INDEFINITELY) => {
+            println!("paused: until `seepd edge resume`");
+        }
+        Some(until) => println!(
+            "paused: {} more",
+            human_secs(u64::try_from(until - status.now).unwrap_or(0))
+        ),
+        None => {}
+    }
+    match &status.link {
+        Some(link) if link.is_fresh(status.now) && link.state == "paused" => {
+            println!("link: paused, no data moving");
+        }
+        Some(link) if link.is_fresh(status.now) => {
+            let mut line = format!(
+                "link: {}, receiving {} (allowed {} of {} cap)",
+                link.state,
+                Rate(link.throughput_bps).human(),
+                Rate(link.rate_bps).human(),
+                Rate(link.ceiling_bps).human(),
+            );
+            if let (Some(rtt), Some(base)) = (link.rtt_ms, link.base_rtt_ms) {
+                line.push_str(&format!(", rtt {rtt} ms (base {base} ms)"));
+            }
+            println!("{line}");
+        }
+        Some(link) => println!(
+            "link: seeper not running (last seen {} ago)",
+            human_secs(u64::try_from(status.now - link.updated_at).unwrap_or(0))
+        ),
+        None => println!("link: seeper has not run yet"),
+    }
+    if let Some(eta) = status.eta_secs() {
+        println!("eta: {} for everything queued", human_secs(eta));
+    }
     if status.items.is_empty() {
         println!("no items yet");
         return;
@@ -192,6 +247,17 @@ fn print_edge_status(status: &seepd_edge::EdgeStatus) {
             ByteSize(item.size).human(),
             item.title
         );
+    }
+}
+
+/// `3725` → `"1h 2m"`, `45` → `"45s"`.
+fn human_secs(secs: u64) -> String {
+    let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    match (d, h, m) {
+        (0, 0, 0) => format!("{s}s"),
+        (0, 0, _) => format!("{m}m {s}s"),
+        (0, _, _) => format!("{h}h {m}m"),
+        _ => format!("{d}d {h}h"),
     }
 }
 

@@ -1,81 +1,14 @@
 //! End-to-end: a real hub and a real edge, talking iroh over loopback.
 
-// Helpers outside #[test] fns are still test code.
 #![allow(clippy::unwrap_used)]
 
-use std::path::{Path, PathBuf};
+mod common;
+
 use std::time::{Duration, Instant};
 
-use seepd_core::{Config, LinkMode, Rate};
-use seepd_edge::{EdgeStatus, ItemStatus};
+use common::{RunningEdge, config, library_file, test_bytes, wait_for};
+use seepd_core::Rate;
 use seepd_hub::RunningHub;
-use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
-
-fn config(root: &Path, max_rate: Rate) -> Config {
-    let mut config = Config::default();
-    config.general.data_dir = root.to_path_buf();
-    config.link.mode = LinkMode::Direct;
-    config.link.bind = Some("127.0.0.1:0".parse().unwrap());
-    config.hub.api_listen = "127.0.0.1:0".parse().unwrap();
-    config.edge.max_rate = max_rate;
-    config
-}
-
-/// Deterministic, non-repeating-ish test data.
-fn test_bytes(len: usize) -> Vec<u8> {
-    (0..len).map(|i| ((i * 31 + i / 251) % 251) as u8).collect()
-}
-
-struct RunningEdge {
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<anyhow::Result<()>>,
-}
-
-impl RunningEdge {
-    fn start(config: &Config) -> Self {
-        let config = config.clone();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
-            seepd_edge::run(&config, async {
-                stopped.await.ok();
-            })
-            .await
-        });
-        Self { stop, task }
-    }
-
-    async fn stop(self) {
-        self.stop.send(()).ok();
-        self.task.await.unwrap().unwrap();
-    }
-}
-
-async fn wait_for(
-    config: &Config,
-    timeout: Duration,
-    mut done: impl FnMut(&ItemStatus) -> bool,
-) -> EdgeStatus {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let status = seepd_edge::status(config).unwrap();
-        if status.items.first().is_some_and(&mut done) {
-            return status;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out; last status: {status:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-fn library_file(status: &EdgeStatus, name: &str) -> PathBuf {
-    status
-        .library
-        .join(status.items[0].id.to_string())
-        .join(name)
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn seeps_a_file_end_to_end() {
@@ -126,9 +59,10 @@ async fn seeps_a_file_end_to_end() {
 async fn rate_cap_holds_and_transfer_resumes_after_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let hub_cfg = config(&tmp.path().join("home"), Rate(0));
-    // 1 Mbps = 125 kB/s.
+    // 1 Mbps = 125 kB/s. Adaptive off: this test checks the hard cap alone.
     let slow = Rate(1_000_000);
     let mut edge_cfg = config(&tmp.path().join("van"), slow);
+    edge_cfg.edge.adaptive.enabled = false;
 
     let hub = RunningHub::start(&hub_cfg).await.unwrap();
     let data = test_bytes(1_000_000);

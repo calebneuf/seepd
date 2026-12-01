@@ -10,10 +10,10 @@ using for real work.
 
 You give seepd a task. It seeps on it. Later, it is just there.
 
-> Status: **M1, early.** A hub can publish files and a paired edge seeps them
-> down, rate-capped, verified, and resumable. No transcoding, modules, or UI
-> yet. Built on young networking libraries; not for important data. See
-> [docs/design.md](docs/design.md) and [ROADMAP.md](ROADMAP.md).
+> Status: **M2, early.** A hub can publish files and a paired edge seeps them
+> down: rate-capped, scheduled, yielding to your other traffic, verified, and
+> resumable after crashes. No transcoding, modules, or UI yet. Built on young
+> networking libraries; not for important data. See [docs/design.md](docs/design.md) and [ROADMAP.md](ROADMAP.md).
 
 ## Try it
 
@@ -36,8 +36,13 @@ On the **edge** (the Pi):
 ```sh
 seepd edge pair seepd1...     # once
 seepd edge                    # keep running; seeps in the background
-seepd edge status             # progress; files land in data/edge/library/
+seepd edge status             # rate, RTT, ETA, progress; files land in data/edge/library/
+seepd edge pause 2h           # or no duration; `seepd edge resume` to continue
 ```
+
+seepd backs off on its own when your other traffic makes the link's latency
+climb (`[edge.adaptive]`), and `[[edge.schedule]]` windows can open it up
+overnight or shut it during work hours. See the design doc, section 4.
 
 By default hub and edge find each other through iroh's public relays and
 DNS lookup, so no port forwarding is needed. Set `[link] mode = "direct"` to

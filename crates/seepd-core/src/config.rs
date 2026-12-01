@@ -4,10 +4,12 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::units::{ByteSize, Rate};
+use crate::schedule::ScheduleRule;
+use crate::units::{ByteSize, HumanDuration, Rate};
 
 /// Top-level configuration shared by both roles.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +103,11 @@ pub struct EdgeConfig {
     pub max_rate: Rate,
     /// Disk space the edge library may use before evicting old items.
     pub quota: ByteSize,
+    /// Time-of-day windows with their own caps; first match wins, and
+    /// `max_rate` applies outside them. Written as `[[edge.schedule]]`.
+    pub schedule: Vec<ScheduleRule>,
+    /// Back off automatically when the link gets busy.
+    pub adaptive: AdaptiveConfig,
 }
 
 impl Default for EdgeConfig {
@@ -108,6 +115,31 @@ impl Default for EdgeConfig {
         Self {
             max_rate: Rate(350_000),
             quota: ByteSize(100_000_000_000),
+            schedule: Vec::new(),
+            adaptive: AdaptiveConfig::default(),
+        }
+    }
+}
+
+/// Settings for the delay-based adaptive rate controller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdaptiveConfig {
+    /// Turn adaptive yield on or off. Off means "always use the cap".
+    pub enabled: bool,
+    /// How much extra round-trip delay seepd may add before it backs off.
+    /// Lower is gentler on interactive traffic; higher seeps faster.
+    pub target_delay: HumanDuration,
+    /// How often to measure round-trip time. Each probe costs ~100 bytes.
+    pub probe_every: HumanDuration,
+}
+
+impl Default for AdaptiveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            target_delay: HumanDuration(Duration::from_millis(100)),
+            probe_every: HumanDuration(Duration::from_secs(2)),
         }
     }
 }
@@ -178,6 +210,36 @@ mod tests {
         assert_eq!(cfg.link.mode, LinkMode::Direct);
         assert_eq!(cfg.link.bind, Some(SocketAddr::from(([0, 0, 0, 0], 7842))));
         assert_eq!(cfg.hub.api_listen.port(), 9000);
+    }
+
+    #[test]
+    fn edge_schedule_and_adaptive() {
+        let cfg = Config::from_toml_str(
+            r#"
+            [edge]
+            max_rate = "300kbps"
+
+            [edge.adaptive]
+            target_delay = "60ms"
+
+            [[edge.schedule]]
+            from = "23:00"
+            to = "07:00"
+            max_rate = "450kbps"
+
+            [[edge.schedule]]
+            from = "09:00"
+            to = "17:00"
+            max_rate = "0bps"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.edge.schedule.len(), 2);
+        assert_eq!(cfg.edge.schedule[1].max_rate, Rate(0));
+        assert_eq!(cfg.edge.adaptive.target_delay.0, Duration::from_millis(60));
+        assert!(cfg.edge.adaptive.enabled);
+        let text = cfg.to_toml_string().unwrap();
+        assert_eq!(Config::from_toml_str(&text).unwrap(), cfg);
     }
 
     #[test]

@@ -2,15 +2,18 @@
 //! in a local library.
 //!
 //! Lifecycle: [`pair`] once with a ticket from the hub, then [`run`] the
-//! seeper. [`status`] reads progress from the database and is safe to call
-//! while the seeper runs.
+//! seeper. [`status`], [`pause`], and [`resume`] work through the database,
+//! so they are safe to call from another process while the seeper runs.
 
+mod governor;
 mod names;
 mod seeper;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use iroh_blobs::store::fs::FsStore;
@@ -19,6 +22,7 @@ use seepd_db::Connection;
 use seepd_db::rusqlite::{OptionalExtension, params};
 use seepd_link::proto::{self, Request};
 use seepd_link::{CONTROL_ALPN, Endpoint, EndpointAddr, PairTicket};
+use serde::{Deserialize, Serialize};
 
 pub use names::safe_file_name;
 
@@ -30,6 +34,11 @@ pub const DIR: &str = "edge";
 
 const KEY_HUB_ADDR: &str = "hub_addr";
 const KEY_FEED_CURSOR: &str = "feed_cursor";
+const KEY_PAUSED_UNTIL: &str = "paused_until";
+const KEY_LINK_STATS: &str = "link_stats";
+
+/// `paused_until` value meaning "until resumed".
+pub const PAUSED_INDEFINITELY: i64 = i64::MAX;
 
 fn edge_dir(config: &Config) -> Result<PathBuf> {
     // Absolute, because the blob store's export refuses relative targets and
@@ -122,6 +131,56 @@ pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<
     edge.close().await
 }
 
+/// Pauses seeping, for `duration` or until [`resume`]. Takes effect within
+/// one governor tick (default 2 s). Returns the unix time it ends, or
+/// [`PAUSED_INDEFINITELY`].
+pub fn pause(config: &Config, duration: Option<Duration>) -> Result<i64> {
+    let until = match duration {
+        Some(d) => governor::unix_now().saturating_add(i64::try_from(d.as_secs())?),
+        None => PAUSED_INDEFINITELY,
+    };
+    let db = open_db(&edge_dir(config)?)?;
+    set_state(&db, KEY_PAUSED_UNTIL, &until.to_string())?;
+    Ok(until)
+}
+
+/// Ends a pause.
+pub fn resume(config: &Config) -> Result<()> {
+    let db = open_db(&edge_dir(config)?)?;
+    db.execute(
+        "DELETE FROM sync_state WHERE key = ?1",
+        params![KEY_PAUSED_UNTIL],
+    )?;
+    Ok(())
+}
+
+/// Live link numbers, published by the running seeper every tick.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkStats {
+    /// `seeping`, `idle`, or `paused`.
+    pub state: String,
+    /// Rate the hub is currently allowed to send at (bits/s).
+    pub rate_bps: u64,
+    /// Cap from config and schedule before adaptive yield (bits/s).
+    pub ceiling_bps: u64,
+    /// Measured receive rate, smoothed (bits/s).
+    pub throughput_bps: u64,
+    /// Latest round-trip probe, if probing.
+    pub rtt_ms: Option<u64>,
+    /// Lowest recent round trip: the empty-queue baseline.
+    pub base_rtt_ms: Option<u64>,
+    /// Unix time of this sample; old samples mean the seeper is not running.
+    pub updated_at: i64,
+}
+
+impl LinkStats {
+    /// Whether the seeper published this recently enough to trust.
+    #[must_use]
+    pub fn is_fresh(&self, now_unix: i64) -> bool {
+        now_unix.saturating_sub(self.updated_at) <= 15
+    }
+}
+
 /// One item's progress, as stored on the edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemStatus {
@@ -146,6 +205,33 @@ pub struct EdgeStatus {
     pub items: Vec<ItemStatus>,
     /// Where finished items are written.
     pub library: PathBuf,
+    /// Unix time a pause ends ([`PAUSED_INDEFINITELY`] if open-ended), if
+    /// paused now.
+    pub paused_until: Option<i64>,
+    /// Latest link numbers from the seeper, if it has ever run.
+    pub link: Option<LinkStats>,
+    /// Current unix time, for judging freshness and ETAs consistently.
+    pub now: i64,
+}
+
+impl EdgeStatus {
+    /// Seconds until everything pending has arrived at the measured rate, if
+    /// the seeper is running and receiving.
+    #[must_use]
+    pub fn eta_secs(&self) -> Option<u64> {
+        let link = self.link.as_ref().filter(|l| l.is_fresh(self.now))?;
+        let bytes_per_sec = link.throughput_bps / 8;
+        if bytes_per_sec == 0 {
+            return None;
+        }
+        let remaining: u64 = self
+            .items
+            .iter()
+            .filter(|i| i.state == "pending" || i.state == "seeping")
+            .map(|i| i.size.saturating_sub(i.have))
+            .sum();
+        Some(remaining / bytes_per_sec)
+    }
 }
 
 /// Reads edge status from the database. Safe while the seeper runs.
@@ -173,11 +259,22 @@ pub fn status(config: &Config) -> Result<EdgeStatus> {
             })
         })?
         .collect::<Result<_, _>>()?;
+    let now = governor::unix_now();
+    let paused_until = paused_until(&db)?.filter(|until| *until > now);
+    let link =
+        get_state(&db, KEY_LINK_STATS)?.and_then(|s| serde_json::from_str::<LinkStats>(&s).ok());
     Ok(EdgeStatus {
         hub,
         items,
         library: dir.join("library"),
+        paused_until,
+        link,
+        now,
     })
+}
+
+fn paused_until(db: &Connection) -> Result<Option<i64>> {
+    Ok(get_state(db, KEY_PAUSED_UNTIL)?.and_then(|s| s.parse().ok()))
 }
 
 /// An open edge: database, blob store, and endpoint.
@@ -187,9 +284,21 @@ pub(crate) struct Edge {
     endpoint: Endpoint,
     config: Config,
     library: PathBuf,
+    /// True while an item is transferring.
+    busy: AtomicBool,
+    /// Total payload bytes received this run, for throughput.
+    received: AtomicU64,
 }
 
 impl Edge {
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn paused_until(&self) -> Result<Option<i64>> {
+        paused_until(&self.db())
+    }
+
     async fn open(config: &Config) -> Result<Self> {
         let dir = edge_dir(config)?;
         let db = open_db(&dir)?;
@@ -205,6 +314,8 @@ impl Edge {
             endpoint,
             config: config.clone(),
             library,
+            busy: AtomicBool::new(false),
+            received: AtomicU64::new(0),
         })
     }
 

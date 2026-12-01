@@ -13,14 +13,17 @@ Small, shippable milestones. Each one is useful on its own.
 - Edge seeper with resume, hash verify, hard rate cap (paced by the hub)
 - `seepd hub add file <path>`, file appears in the edge library
 - Tested: transfer stopped mid-way resumes and completes with identical bytes.
-- Not yet tested: hard kill / power loss mid-write, real Starlink link,
-  public relays.
 
-## M2: Politeness
-- Schedules, pause/resume
-- Adaptive RTT-based yield
-- Live rate/ETA in `seepd edge status`
-- Kill-the-process and lossy-link tests (simulated latency and drops)
+## M2: Politeness ✅
+- Schedules (time-of-day windows), `seepd edge pause [2h]` / `resume`
+- Adaptive RTT-based yield (LEDBAT-style), probing only while transferring
+- Live rate, cap, RTT, and ETA in `seepd edge status`
+- Tested: hard kill (`TerminateProcess` / SIGKILL) of the real binary
+  mid-transfer, then recovery with identical bytes; 3% loss + 60 ms RTT
+  through a UDP link simulator; back-off and recovery under injected delay.
+- Still untested: a real Starlink link, the public relays, OS crash or
+  power loss (the store re-verifies after an unclean boot, but no test
+  covers it).
 
 ## M3: Edge UI + first media
 - LAN web UI: library, player, queue, progress

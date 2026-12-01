@@ -26,6 +26,8 @@ pub enum Request {
         /// Friendly name for this edge, shown on the hub.
         name: String,
     },
+    /// Round-trip probe for the adaptive rate controller. Answered with `Ok`.
+    Ping,
     /// Set the rate the hub may send blobs to this edge at.
     SetRate {
         /// Hard cap.

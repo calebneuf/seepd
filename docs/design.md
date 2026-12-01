@@ -137,16 +137,41 @@ Three layers, cheapest first:
    Enforced by the **hub**: the edge announces its rate, and the hub waits on
    that edge's bucket before sending each ~16 KiB chunk group. Pacing at the
    sender keeps the dish's queue short; pausing at the receiver could not.
-2. **Schedules**: e.g. full speed 23:00-07:00, capped during the day.
+2. **Schedules**: time-of-day windows in local time; first match wins,
+   `max_rate` applies outside them, and `0bps` pauses:
+
+   ```toml
+   [[edge.schedule]]
+   from = "23:00"
+   to = "07:00"          # wraps past midnight
+   max_rate = "450kbps"
+
+   [[edge.schedule]]
+   from = "09:00"
+   to = "17:00"
+   max_rate = "0bps"     # work hours: nothing
+   ```
 3. **Adaptive yield (LEDBAT-style, RFC 6817 ideas)**: when RTT climbs above
    the idle baseline, someone else is using the link and queues are filling,
    so seepd backs off fast. When RTT falls back, it ramps up slowly. Result:
    your SSH session stays snappy and seepd soaks up whatever is left.
-   Implemented as a custom congestion controller in QUIC (`quinn`, which
-   iroh builds on, allows plugging one in), so it reacts per packet rather
-   than per request.
 
-Plus manual controls: `seepd edge pause 2h` (planned), and a big Pause button in the UI.
+   As built (M2): the edge's **governor** sends a tiny `ping` every
+   `probe_every` (2 s) *only while transferring*. Base RTT is the minimum
+   over 5 minutes; queueing delay = min(last two RTTs) − base (the pair
+   filters Starlink handover spikes). Over `target_delay` (100 ms): rate ×0.7,
+   at most once a second. Under it: +5% of the cap per probe, scaled by
+   headroom. Floor 5% of the cap so probing never stops. Starts at 50%.
+   The result goes to the hub as `set_rate`. Tested end to end through a
+   UDP link simulator: +300 ms RTT cut 4 Mbps to under 1 Mbps in ~5 s, and
+   the rate recovered when the delay cleared.
+
+   Possible later step: move this into a custom QUIC congestion controller
+   (iroh's QUIC stack allows one) to react per packet instead of per probe.
+
+Manual controls: `seepd edge pause [2h]` and `seepd edge resume`, taking
+effect within one governor tick. `seepd edge status` shows the live rate,
+cap, RTT, and ETA.
 
 Optional **Starlink telemetry** module: the dish exposes local stats
 (throughput, outages, obstruction). If available, seepd can pause during

@@ -46,6 +46,7 @@ async fn handle(hub: &Hub, remote: EndpointId, request: Request) -> Response {
     }
     match request {
         Request::Pair { .. } => unreachable!("handled above"),
+        Request::Ping => Response::Ok,
         Request::SetRate { rate } => {
             hub.set_rate(remote, rate);
             Response::Ok

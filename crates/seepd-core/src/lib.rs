@@ -7,10 +7,12 @@
 pub mod api;
 pub mod config;
 pub mod manifest;
+pub mod schedule;
 pub mod task;
 pub mod units;
 
 pub use config::{Config, ConfigError, LinkMode};
 pub use manifest::{BlobRef, Manifest};
+pub use schedule::{ScheduleRule, TimeOfDay};
 pub use task::{Priority, TaskSpec};
-pub use units::{ByteSize, ParseUnitError, Rate};
+pub use units::{ByteSize, HumanDuration, ParseUnitError, Rate};

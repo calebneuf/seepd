@@ -10,12 +10,13 @@
 //! - **Retry with backoff.** Any error ends the session; the loop reconnects
 //!   with exponential backoff.
 //!
-//! The rate cap is enforced by the hub (it paces what it sends); the edge only
-//! announces its configured rate at the start of each session.
+//! Rate decisions live in [`crate::governor`], which runs beside the feed loop
+//! in every session; the hub enforces whatever rate it was last told.
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -24,11 +25,11 @@ use iroh::endpoint::Connection;
 use iroh_blobs::Hash;
 use iroh_blobs::api::remote::GetProgressItem;
 use seepd_core::Manifest;
-use seepd_db::Connection as Db;
 use seepd_db::rusqlite::{OptionalExtension, params};
 use seepd_link::proto::{self, MAX_FEED_WAIT_SECS, Request, Response};
 use seepd_link::{BLOBS_ALPN, CONTROL_ALPN, EndpointAddr};
 
+use crate::governor::Governor;
 use crate::{Edge, KEY_FEED_CURSOR, KEY_HUB_ADDR, get_state, safe_file_name, set_state};
 
 const FEED_BATCH: u32 = 100;
@@ -50,16 +51,22 @@ struct PendingBlob {
     size: u64,
 }
 
-impl Edge {
-    fn db(&self) -> MutexGuard<'_, Db> {
-        self.db.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+/// Clears the busy flag when an item transfer ends, however it ends.
+struct BusyGuard<'a>(&'a AtomicBool);
 
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Edge {
     /// Seeps until `shutdown` completes, reconnecting after failures.
     pub(crate) async fn seep_until(&self, shutdown: impl Future<Output = ()>) {
         tokio::pin!(shutdown);
         let mut backoff = RETRY_MIN;
         let mut warned_unpaired = false;
+        let mut governor = Governor::new(&self.config.edge);
         loop {
             let hub = match self.hub_addr() {
                 Ok(Some(hub)) => hub,
@@ -79,35 +86,34 @@ impl Edge {
                 }
             };
 
-            let result = tokio::select! {
+            let Err(err) = tokio::select! {
                 () = &mut shutdown => return,
-                result = self.session(hub, &mut backoff) => result,
+                result = self.session(hub, &mut backoff, &mut governor) => result,
             };
-            if let Err(err) = result {
-                tracing::warn!(retry_in = ?backoff, "link session ended: {err:#}");
-                tokio::select! {
-                    () = &mut shutdown => return,
-                    () = tokio::time::sleep(backoff) => {}
-                }
-                backoff = (backoff * 2).min(RETRY_MAX);
+            tracing::warn!(retry_in = ?backoff, "link session ended: {err:#}");
+            tokio::select! {
+                () = &mut shutdown => return,
+                () = tokio::time::sleep(backoff) => {}
             }
+            backoff = (backoff * 2).min(RETRY_MAX);
         }
     }
 
     /// One connected session. Only returns on error.
-    async fn session(&self, hub: EndpointAddr, backoff: &mut Duration) -> Result<()> {
+    async fn session(
+        &self,
+        hub: EndpointAddr,
+        backoff: &mut Duration,
+        governor: &mut Governor,
+    ) -> Result<Infallible> {
         let control = self
             .endpoint
             .connect(hub.clone(), CONTROL_ALPN)
             .await
             .context("connecting to hub")?;
-        proto::call(
-            &control,
-            &Request::SetRate {
-                rate: self.config.edge.max_rate,
-            },
-        )
-        .await?;
+        // Tell the hub the current rate before any data moves.
+        governor.reset_session();
+        governor.tick(self, &control).await?;
         let blobs = self
             .endpoint
             .connect(hub, BLOBS_ALPN)
@@ -116,12 +122,35 @@ impl Edge {
         tracing::info!("connected to hub");
         *backoff = RETRY_MIN;
 
+        tokio::select! {
+            result = self.govern(governor, &control) => result,
+            result = self.follow_feed(&control, &blobs) => result,
+        }
+    }
+
+    /// Re-evaluates the rate every probe interval.
+    async fn govern(&self, governor: &mut Governor, control: &Connection) -> Result<Infallible> {
+        let every = self
+            .config
+            .edge
+            .adaptive
+            .probe_every
+            .0
+            .max(Duration::from_millis(200));
+        loop {
+            tokio::time::sleep(every).await;
+            governor.tick(self, control).await?;
+        }
+    }
+
+    /// Records new feed entries and transfers pending items, forever.
+    async fn follow_feed(&self, control: &Connection, blobs: &Connection) -> Result<Infallible> {
         loop {
             let idle = self.next_pending()?.is_none();
             let wait_secs = if idle { MAX_FEED_WAIT_SECS } else { 0 };
             let after = self.cursor()?;
             let response = proto::call(
-                &control,
+                control,
                 &Request::Feed {
                     after,
                     limit: FEED_BATCH,
@@ -135,7 +164,7 @@ impl Edge {
             self.record(&manifests)?;
 
             if let Some(item) = self.next_pending()? {
-                self.seep_item(&blobs, item).await?;
+                self.seep_item(blobs, item).await?;
             }
         }
     }
@@ -250,6 +279,8 @@ impl Edge {
     async fn seep_item(&self, conn: &Connection, item: PendingItem) -> Result<()> {
         self.set_item_state(item.id, "seeping")?;
         tracing::info!(title = %item.title, "seeping");
+        self.busy.store(true, Ordering::Relaxed);
+        let _busy = BusyGuard(&self.busy);
 
         for blob in &item.blobs {
             let local = self.store.remote().local(blob.hash).await?;
@@ -258,9 +289,13 @@ impl Edge {
                 self.set_have(item.id, blob.position, base, blob.size)?;
                 let mut progress = self.store.remote().fetch(conn.clone(), blob.hash).stream();
                 let mut last_write = Instant::now();
+                let mut counted = 0;
                 while let Some(event) = progress.next().await {
                     match event {
                         GetProgressItem::Progress(got) => {
+                            self.received
+                                .fetch_add(got.saturating_sub(counted), Ordering::Relaxed);
+                            counted = got;
                             if last_write.elapsed() >= PROGRESS_EVERY {
                                 self.set_have(item.id, blob.position, base + got, blob.size)?;
                                 last_write = Instant::now();

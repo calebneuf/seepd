@@ -1,6 +1,6 @@
-//! Human-friendly byte sizes and bit rates, e.g. `"200GB"` and `"350kbps"`.
+//! Human-friendly sizes, bit rates, and durations: `"200GB"`, `"350kbps"`, `"2h"`.
 //!
-//! Both types serialize as strings so config files stay readable.
+//! All of them serialize as strings so config files stay readable.
 
 use std::fmt;
 use std::str::FromStr;
@@ -56,6 +56,21 @@ impl Rate {
     #[must_use]
     pub fn bytes_per_sec(self) -> f64 {
         self.0 as f64 / 8.0
+    }
+
+    /// Approximate, human-friendly form, e.g. `"312 kbps"` or `"1.2 Mbps"`.
+    #[must_use]
+    pub fn human(self) -> String {
+        let bps = self.0 as f64;
+        if bps >= 1e9 {
+            format!("{:.1} Gbps", bps / 1e9)
+        } else if bps >= 1e6 {
+            format!("{:.1} Mbps", bps / 1e6)
+        } else if bps >= 1e3 {
+            format!("{:.0} kbps", bps / 1e3)
+        } else {
+            format!("{} bps", self.0)
+        }
     }
 }
 
@@ -190,6 +205,75 @@ macro_rules! string_conversions {
 
 string_conversions!(ByteSize);
 string_conversions!(Rate);
+string_conversions!(HumanDuration);
+
+/// A duration written like `"100ms"`, `"90s"`, `"2h"`, or `"1h30m"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct HumanDuration(pub std::time::Duration);
+
+const DURATION_UNITS: &[(&str, u64)] = &[
+    ("ms", 1),
+    ("s", 1_000),
+    ("m", 60_000),
+    ("h", 3_600_000),
+    ("d", 86_400_000),
+];
+
+impl FromStr for HumanDuration {
+    type Err = ParseUnitError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = |reason| ParseUnitError {
+            kind: "duration",
+            input: s.to_owned(),
+            reason,
+        };
+        let mut rest = s.trim();
+        if rest.is_empty() {
+            return Err(err("empty"));
+        }
+        let mut total_ms: u64 = 0;
+        while !rest.is_empty() {
+            let digits = rest
+                .find(|c: char| !c.is_ascii_digit())
+                .ok_or_else(|| err("missing unit"))?;
+            if digits == 0 {
+                return Err(err("missing number"));
+            }
+            let value: u64 = rest[..digits].parse().map_err(|_| err("bad number"))?;
+            rest = &rest[digits..];
+            let unit_len = rest
+                .find(|c: char| c.is_ascii_digit())
+                .unwrap_or(rest.len());
+            let unit = rest[..unit_len].trim().to_ascii_lowercase();
+            let ms = DURATION_UNITS
+                .iter()
+                .find(|(name, _)| *name == unit)
+                .map(|(_, ms)| *ms)
+                .ok_or_else(|| err("unknown unit"))?;
+            total_ms = value
+                .checked_mul(ms)
+                .and_then(|v| total_ms.checked_add(v))
+                .ok_or_else(|| err("too large"))?;
+            rest = &rest[unit_len..];
+        }
+        Ok(Self(std::time::Duration::from_millis(total_ms)))
+    }
+}
+
+impl fmt::Display for HumanDuration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ms = u64::try_from(self.0.as_millis()).unwrap_or(u64::MAX);
+        let (name, unit) = DURATION_UNITS
+            .iter()
+            .rev()
+            .find(|(_, unit)| ms != 0 && ms.is_multiple_of(*unit))
+            .copied()
+            .unwrap_or(("ms", 1));
+        write!(f, "{}{name}", ms / unit)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -233,6 +317,23 @@ mod tests {
             "rates need an explicit unit"
         );
         assert!("99999999999999999999TB".parse::<ByteSize>().is_err());
+    }
+
+    #[test]
+    fn durations() {
+        use std::time::Duration;
+        let d = |s: &str| s.parse::<HumanDuration>().unwrap().0;
+        assert_eq!(d("100ms"), Duration::from_millis(100));
+        assert_eq!(d("90s"), Duration::from_secs(90));
+        assert_eq!(d("2h"), Duration::from_secs(7200));
+        assert_eq!(d("1h30m"), Duration::from_secs(5400));
+        assert_eq!(d("1d"), Duration::from_secs(86_400));
+        for bad in ["", "10", "h", "5 parsecs", "-1s"] {
+            assert!(bad.parse::<HumanDuration>().is_err(), "{bad}");
+        }
+        for s in ["100ms", "90s", "2h", "0ms"] {
+            assert_eq!(s.parse::<HumanDuration>().unwrap().to_string(), s);
+        }
     }
 
     #[test]
