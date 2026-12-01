@@ -25,20 +25,28 @@ Small, shippable milestones. Each one is useful on its own.
   power loss (the store re-verifies after an unclean boot, but no test
   covers it).
 
-## M3: Edge UI + first media
+## M3: Edge UI + first media ✅
 - ✅ LAN web page (`seepd edge`, port 8791): library, player with seeking,
   progress, rate and ETA, pause/resume, pairing; works fully offline
 - ✅ Outage detection in ~10 s (reply deadlines + heartbeat while
   transferring) instead of QUIC's ~30 s idle timeout
-- Login for the page (it is LAN-open today)
-- Transform profiles via ffmpeg
-- Podcast (RSS) module
-- Jellyfin module
+- ✅ Module host: background tasks (`seepd hub add <module> <id>...`,
+  `browse`, `modules`, `tasks`), three transports (service, exec, local)
+- ✅ Transform profiles via ffmpeg (built-ins + `[hub.profile.*]`)
+- ✅ Podcast (RSS/Atom), Plex, Jellyfin, TubeArchivist (read-only), folder
+  modules, and the exec protocol v1 for user-installed adapters
+- Tested: each service module against a mock server, the exec protocol with
+  a real script, and a real ffmpeg transcode. Not yet tested against live
+  Plex/Jellyfin/TubeArchivist servers.
+- ✅ Login for the page: optional password (set from the page or
+  `seepd edge password`), Argon2id hash, signed 30-day session cookie that
+  survives restarts, cross-site POSTs refused, lockout after 10 wrong tries
+- Browse and queue from the edge page (needs the control protocol to carry
+  tasks; M4)
 
 ## M3.5: Click-to-setup
 - Hub setup wizard (tools check, sources, quality slider)
 - Built-in tunnel + QR/short-code pairing
-- Folder module
 - Docker image (amd64 + arm64) + `compose.yaml`
 - Unraid Community Applications template
 - Windows `.msi` service + tray icon
@@ -52,11 +60,11 @@ Small, shippable milestones. Each one is useful on its own.
 - URL snapshot + search modules
 
 ## M5: Ecosystem
-- External module exec protocol + SDK docs
+- Exec protocol SDK + example adapters (protocol v1 shipped in M3)
 - Integrations catalog: add-by-URL, one-click install, auto-update, sandbox
 - Tier 2 platforms: macOS `.pkg` + menu bar app, TrueNAS, Synology
 - Auto-update with rollback
-- Plex, Subsonic/Navidrome, Audiobookshelf, Kiwix modules
+- Subsonic/Navidrome, Audiobookshelf, Kiwix modules
 - Dependency prefetch (npm, Go, pip), git mirrors
 
 ## Later

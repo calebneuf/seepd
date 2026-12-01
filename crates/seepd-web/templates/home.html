@@ -3,4 +3,34 @@
 <main id="live" class="page" aria-live="polite">
 {% include "live.html" %}
 </main>
+<section class="page security">
+  {% if locked %}
+  <details>
+    <summary>Page password</summary>
+    <form class="pair" method="post" action="/password">
+      <label for="new-password">New password (logs out every device)</label>
+      <div class="pair-row">
+        <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="{{ min_len }}" required>
+        <input name="confirm" type="password" autocomplete="new-password" minlength="{{ min_len }}" placeholder="again" aria-label="New password again" required>
+        <button type="submit">Change</button>
+      </div>
+    </form>
+  </details>
+  <form method="post" action="/logout">
+    <button type="submit">Log out</button>
+  </form>
+  {% else %}
+  <details>
+    <summary>Anyone on this network can use this page. Set a password</summary>
+    <form class="pair" method="post" action="/password">
+      <label for="new-password">Password, at least {{ min_len }} characters</label>
+      <div class="pair-row">
+        <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="{{ min_len }}" required>
+        <input name="confirm" type="password" autocomplete="new-password" minlength="{{ min_len }}" placeholder="again" aria-label="Password again" required>
+        <button type="submit" class="act">Set</button>
+      </div>
+    </form>
+  </details>
+  {% endif %}
+</section>
 {% endblock %}

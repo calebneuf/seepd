@@ -10,10 +10,12 @@ using for real work.
 
 You give seepd a task. It seeps on it. Later, it is just there.
 
-> Status: **early (M3 in progress).** A hub can publish files and a paired edge
+> Status: **early (M3 done).** A hub can publish files and a paired edge
 > seeps them down: rate-capped, scheduled, yielding to your other traffic,
-> verified, and resumable after crashes, with a web page to watch it from. No
-> transcoding or modules yet. Built on young networking libraries; not for
+> verified, and resumable after crashes, with a web page to watch it from.
+> Modules pull from Plex, Jellyfin, TubeArchivist, podcasts, folders, or your
+> own program, and ffmpeg profiles shrink them first. Built on young
+> networking libraries; not for
 > important data. See [docs/design.md](docs/design.md) and [ROADMAP.md](ROADMAP.md).
 
 ## Try it
@@ -30,6 +32,11 @@ On the **hub** (home server):
 seepd hub                     # keep running
 seepd hub pair                # prints: seepd edge pair seepd1...
 seepd hub add file ./talk.webm
+
+# with modules in seepd.toml (see docs/modules.md):
+seepd hub browse plex "some show"
+seepd hub add plex 12346 --profile video-480p
+seepd hub tasks
 ```
 
 On the **edge** (the Pi):
@@ -43,9 +50,9 @@ seepd edge pause 2h           # or no duration; `seepd edge resume` to continue
 
 While `seepd edge` runs, open **http://<the Pi>:8791** on any phone, laptop, or TV
 browser in the van: what has arrived (with a player), what is still seeping,
-the current rate and ETA, and pause buttons. It needs no internet. It has no
-login yet; set `[edge.ui] listen = "127.0.0.1:8791"` on networks you don't
-trust.
+the current rate and ETA, and pause buttons. It needs no internet. Set a
+password from the page (or `seepd edge password`) and every device must log
+in; logins last 30 days and survive reboots.
 
 To start the edge at boot and survive power cuts (a van's normal state), use
 the systemd unit in [packaging/systemd](packaging/systemd/README.md). It
@@ -106,6 +113,7 @@ See [docs/legal-posture.md](docs/legal-posture.md) for the full policy.
 ## Docs
 
 - [Design](docs/design.md): architecture, transport, bandwidth math, modules
+- [Modules](docs/modules.md): Plex, Jellyfin, TubeArchivist, podcasts, folders, exec protocol, profiles
 - [Legal posture](docs/legal-posture.md): what the project will and will not ship
 - [Roadmap](ROADMAP.md)
 - [Contributing](CONTRIBUTING.md)

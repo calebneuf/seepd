@@ -2,12 +2,14 @@
 //!
 //! Every field has a default, so an empty file (or no file) is valid.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::module::{ModuleConfig, Profile};
 use crate::schedule::ScheduleRule;
 use crate::units::{ByteSize, HumanDuration, Rate};
 
@@ -64,12 +66,37 @@ pub struct HubConfig {
     /// Address of the local management API. It has no authentication yet,
     /// so keep it on loopback.
     pub api_listen: SocketAddr,
+    /// The ffmpeg program used by transform profiles.
+    pub ffmpeg: PathBuf,
+    /// How many module tasks (fetch + transform) may run at once.
+    pub max_jobs: usize,
+    /// Source modules, written as `[[hub.module]]`.
+    #[serde(rename = "module", skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<ModuleConfig>,
+    /// Transform profiles added to or overriding the built-ins, written as
+    /// `[hub.profile.<name>]`.
+    #[serde(rename = "profile", skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles: BTreeMap<String, Profile>,
+}
+
+impl HubConfig {
+    /// Built-in profiles merged with the configured ones.
+    #[must_use]
+    pub fn all_profiles(&self) -> BTreeMap<String, Profile> {
+        let mut all = crate::module::builtin_profiles();
+        all.extend(self.profiles.clone());
+        all
+    }
 }
 
 impl Default for HubConfig {
     fn default() -> Self {
         Self {
             api_listen: SocketAddr::from(([127, 0, 0, 1], 8790)),
+            ffmpeg: PathBuf::from("ffmpeg"),
+            max_jobs: 2,
+            modules: Vec::new(),
+            profiles: BTreeMap::new(),
         }
     }
 }
@@ -119,8 +146,8 @@ pub struct UiConfig {
     /// Serve the page while `seepd edge` runs.
     pub enabled: bool,
     /// Where to listen. The default is reachable from the whole LAN so
-    /// phones and TVs in the van can use it; it has no login yet, so use
-    /// `127.0.0.1:8791` on a network you don't trust.
+    /// phones and TVs in the van can use it. Set a password from the page
+    /// or with `seepd edge password` before using an untrusted network.
     pub listen: SocketAddr,
 }
 
@@ -291,6 +318,57 @@ data_dir = \"van-data\"
             dir.join("van-data")
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn hub_modules_and_profiles() {
+        let cfg = Config::from_toml_str(
+            r#"
+            [[hub.module]]
+            name = "jf"
+            kind = "jellyfin"
+            url = "http://10.0.0.2:8096"
+            api_key = "env:JF_KEY"
+            profile = "video-480p"
+
+            [[hub.module]]
+            name = "pods"
+            kind = "podcast"
+            feeds = ["https://example.org/feed.xml"]
+
+            [[hub.module]]
+            name = "mine"
+            kind = "exec"
+            command = ["/config/tools/my-adapter", "--quiet"]
+            timeout = "30m"
+
+            [hub.profile.tiny]
+            ext = "opus"
+            kind = "audio"
+            ffmpeg = ["-vn", "-c:a", "libopus", "-b:a", "16k"]
+            "#,
+        )
+        .unwrap();
+        let names: Vec<_> = cfg.hub.modules.iter().map(ModuleConfig::name).collect();
+        assert_eq!(names, ["jf", "pods", "mine"]);
+        assert_eq!(cfg.hub.modules[0].default_profile(), Some("video-480p"));
+        assert_eq!(cfg.hub.modules[2].transport(), crate::Transport::Exec);
+        let profiles = cfg.hub.all_profiles();
+        assert!(profiles.contains_key("tiny") && profiles.contains_key("audio-speech"));
+        let text = cfg.to_toml_string().unwrap();
+        assert_eq!(Config::from_toml_str(&text).unwrap(), cfg);
+        assert!(
+            Config::from_toml_str(
+                "[[hub.module]]
+name = \"x\"
+kind = \"folder\"
+path = \"/a\"
+url = \"y\"
+"
+            )
+            .is_err(),
+            "unknown module fields are rejected"
+        );
     }
 
     #[test]

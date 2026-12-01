@@ -15,10 +15,13 @@ seepd-db = { path = "crates/seepd-db" }
 seepd-edge = { path = "crates/seepd-edge" }
 seepd-hub = { path = "crates/seepd-hub" }
 seepd-link = { path = "crates/seepd-link" }
+seepd-modules = { path = "crates/seepd-modules" }
 seepd-web = { path = "crates/seepd-web" }
 
 anyhow = "1"
+argon2 = "0.5"
 askama = "0.16"
+blake3 = "1"
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 data-encoding = "2"
@@ -29,6 +32,7 @@ iroh-blobs = "0.105"
 jiff = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+roxmltree = "0.20"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

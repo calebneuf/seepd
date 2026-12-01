@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Log in – seepd{% endblock %}
+{% block body %}
+<main class="page">
+  <h1 class="headline">This edge is locked.</h1>
+  {% if let Some(message) = error %}<p class="error" role="alert">{{ message }}</p>{% endif %}
+  <form class="pair" method="post" action="/login">
+    <label for="password">Password</label>
+    <div class="pair-row">
+      <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+      <button type="submit" class="act">Log in</button>
+    </div>
+  </form>
+  <p class="hint">Forgot it? On the edge machine, run <code>seepd edge password</code> to set a new one.</p>
+</main>
+{% endblock %}

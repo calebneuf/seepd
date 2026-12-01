@@ -77,6 +77,28 @@ fn set_state(db: &Connection, key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reads a web-page setting (password hash, session key). `None` if unset.
+pub fn ui_setting(config: &Config, key: &str) -> Result<Option<String>> {
+    get_state(&open_db(&edge_dir(config)?)?, &format!("ui.{key}"))
+}
+
+/// Writes several web-page settings at once (`None` deletes), atomically.
+pub fn set_ui_settings(config: &Config, values: &[(&str, Option<&str>)]) -> Result<()> {
+    let mut db = open_db(&edge_dir(config)?)?;
+    let tx = db.transaction()?;
+    for (key, value) in values {
+        let key = format!("ui.{key}");
+        match value {
+            Some(v) => set_state(&tx, &key, v)?,
+            None => {
+                tx.execute("DELETE FROM sync_state WHERE key = ?1", params![key])?;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Pairs this edge with the hub named in `ticket`.
 pub async fn pair(config: &Config, ticket: &PairTicket, name: &str) -> Result<()> {
     let dir = edge_dir(config)?;

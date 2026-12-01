@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use iroh_blobs::store::fs::FsStore;
+use seepd_core::api::TaskInfo;
 use seepd_core::{BlobRef, ByteSize, Manifest, Rate};
 use seepd_db::rusqlite::{Connection, params};
 use seepd_link::{Endpoint, EndpointId, PairTicket, TokenBucket};
@@ -175,43 +176,103 @@ impl Hub {
         if !meta.is_file() {
             bail!("{} is not a regular file", path.display());
         }
+        // "Episode 3.webm" is titled "Episode 3"; the blob keeps the full name.
+        let title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .context("path has no file name")?;
+        let task_id = self.create_task("file", &[path.display().to_string()], None, "fetching")?;
+        match self.publish_file(task_id, &path, &title, None).await {
+            Ok(item_id) => Ok((task_id, item_id)),
+            Err(err) => {
+                self.set_task_state(task_id, "failed", Some(&format!("{err:#}")))?;
+                Err(err)
+            }
+        }
+    }
+
+    /// Records a new task in `state` and returns its ID.
+    pub fn create_task(
+        &self,
+        module: &str,
+        args: &[String],
+        profile: Option<&str>,
+        state: &str,
+    ) -> Result<i64> {
+        let db = lock(&self.db);
+        db.execute(
+            "INSERT INTO tasks (module, args, profile, state) VALUES (?1, ?2, ?3, ?4)",
+            params![module, serde_json::to_string(args)?, profile, state],
+        )?;
+        Ok(db.last_insert_rowid())
+    }
+
+    /// Moves a task to `state`, recording `error` if given.
+    pub fn set_task_state(&self, task_id: i64, state: &str, error: Option<&str>) -> Result<()> {
+        lock(&self.db).execute(
+            "UPDATE tasks SET state = ?2, error = ?3, updated_at = unixepoch() WHERE id = ?1",
+            params![task_id, state, error],
+        )?;
+        Ok(())
+    }
+
+    /// Marks tasks that were mid-flight when the hub last stopped as failed,
+    /// so they don't look stuck forever. Returns how many.
+    pub fn fail_interrupted(&self) -> Result<usize> {
+        Ok(lock(&self.db).execute(
+            "UPDATE tasks SET state = 'failed', error = 'interrupted by a hub restart; add it again',
+             updated_at = unixepoch()
+             WHERE state IN ('queued', 'fetching', 'transforming')",
+            [],
+        )?)
+    }
+
+    /// Recent tasks, newest first.
+    pub fn tasks(&self, limit: u32) -> Result<Vec<TaskInfo>> {
+        let db = lock(&self.db);
+        let mut stmt = db.prepare_cached(
+            "SELECT id, module, args, profile, state, error, updated_at
+             FROM tasks ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |r| {
+            let args: String = r.get(2)?;
+            Ok(TaskInfo {
+                id: r.get(0)?,
+                module: r.get(1)?,
+                args: serde_json::from_str(&args).unwrap_or_default(),
+                profile: r.get(3)?,
+                state: r.get(4)?,
+                error: r.get(5)?,
+                updated_at: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Imports `path` into the blob store as task `task_id`'s item, publishes
+    /// it to the feed, and marks the task ready. The store keeps its own
+    /// copy, so `path` may be deleted afterwards. `kind` defaults to a guess
+    /// from the file name.
+    pub async fn publish_file(
+        &self,
+        task_id: i64,
+        path: &Path,
+        title: &str,
+        kind: Option<&str>,
+    ) -> Result<i64> {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .context("path has no file name")?;
-        // "Episode 3.webm" is titled "Episode 3"; the blob keeps the full name.
-        let title = path
-            .file_stem()
-            .map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
-        let kind = seepd_core::manifest::kind_of_file_name(&name);
-        let args = serde_json::to_string(&[path.display().to_string()])?;
-
-        let task_id = {
-            let db = lock(&self.db);
-            db.execute(
-                "INSERT INTO tasks (module, args, state) VALUES ('file', ?1, 'fetching')",
-                params![args],
-            )?;
-            db.last_insert_rowid()
-        };
-
-        let imported = self
+        let size = tokio::fs::metadata(path).await?.len();
+        let kind = kind.unwrap_or_else(|| seepd_core::manifest::kind_of_file_name(&name));
+        let content = self
             .store
             .blobs()
-            .add_path(&path)
+            .add_path(path)
             .with_named_tag(format!("task/{task_id}"))
-            .await;
-        let content = match imported {
-            Ok(content) => content,
-            Err(err) => {
-                lock(&self.db).execute(
-                    "UPDATE tasks SET state = 'failed', error = ?2, updated_at = unixepoch()
-                     WHERE id = ?1",
-                    params![task_id, err.to_string()],
-                )?;
-                return Err(err).context("importing file into blob store");
-            }
-        };
+            .await
+            .context("importing file into blob store")?;
 
         let item_id = {
             let mut db = lock(&self.db);
@@ -224,25 +285,21 @@ impl Hub {
             tx.execute(
                 "INSERT INTO item_blobs (item_id, position, role, name, hash, size)
                  VALUES (?1, 0, 'file', ?2, ?3, ?4)",
-                params![
-                    item_id,
-                    name,
-                    content.hash.to_hex(),
-                    i64::try_from(meta.len())?
-                ],
+                params![item_id, name, content.hash.to_hex(), i64::try_from(size)?],
             )?;
             tx.execute("INSERT INTO feed (item_id) VALUES (?1)", params![item_id])?;
             tx.execute(
-                "UPDATE tasks SET state = 'ready', updated_at = unixepoch() WHERE id = ?1",
+                "UPDATE tasks SET state = 'ready', error = NULL, updated_at = unixepoch()
+                 WHERE id = ?1",
                 params![task_id],
             )?;
             tx.commit()?;
             item_id
         };
 
-        tracing::info!(task_id, item_id, file = %name, size = meta.len(), "file published");
+        tracing::info!(task_id, item_id, file = %name, size, "published");
         self.feed_changed.notify_waiters();
-        Ok((task_id, item_id))
+        Ok(item_id)
     }
 
     /// Returns up to `limit` feed entries after `after`, waiting up to `wait`

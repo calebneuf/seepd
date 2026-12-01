@@ -81,7 +81,12 @@ seepd edge pair|status       # pair once; read seep progress
   `seepd-edge`'s public functions (the database), never the seeper's
   internals, so a page bug cannot stall a transfer. It re-fetches a fragment
   every 3 s and patches the page in place, so taps are never lost to a
-  refresh. No login yet: anyone on the van's network can pause or re-pair.
+  refresh. Optional password: until one is set the page is open to the LAN
+  (it says so and offers to set one); after, every device logs in. The hash
+  (Argon2id) and a session key live in the edge database; a session cookie
+  is an expiry plus a BLAKE3 MAC under that key, so logins survive power
+  cuts and changing the password logs everyone out. `SameSite=Strict` plus
+  an `Origin` check stop other sites from driving the page.
   Planned: queue new tasks from the page.
 
 ### 3.3 Link
@@ -213,6 +218,14 @@ pub trait Module: Send + Sync {
 }
 ```
 
+As built (M3): modules live in `seepd-modules` as an enum (no trait objects
+needed yet) with `list(query, limit)` for browsing and `fetch(id, dir)`.
+Each has a transport: **service** (HTTP to another app: `plex`, `jellyfin`,
+`tubearchivist`, `podcast`), **exec** (`exec`, protocol v1), or **local**
+(`folder`). The hub runs each added item as a background task: fetch →
+ffmpeg profile → publish. Config and the exec protocol are in
+[modules.md](modules.md).
+
 ### 5.1 Candidate modules
 
 Media (from servers **you** run):
@@ -332,8 +345,7 @@ crates/
 ```
 
 `seepd-core` must never depend on a module crate. Crates are added when the
-milestone that needs them lands; `seepd-modules` does not exist yet, and
-`seepd-web` has the edge page only.
+milestone that needs them lands; `seepd-web` has the edge page only.
 
 ## 8. Setup and operations
 

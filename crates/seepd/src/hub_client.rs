@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use reqwest::Response;
 use seepd_core::TaskSpec;
-use seepd_core::api::{ApiError, HubStatus, PairCode, TaskCreated};
+use seepd_core::api::{ApiError, Entry, HubStatus, ModuleInfo, PairCode, TaskCreated, TaskInfo};
 use serde::de::DeserializeOwned;
 
 pub struct HubClient {
@@ -52,6 +52,68 @@ impl HubClient {
             .http
             .post(self.url("/api/tasks"))
             .json(&spec)
+            .send()
+            .await;
+        parse(self.check(resp)?).await
+    }
+
+    pub async fn add(
+        &self,
+        module: &str,
+        items: Vec<String>,
+        profile: Option<String>,
+    ) -> Result<TaskCreated> {
+        let spec = TaskSpec {
+            module: module.to_owned(),
+            args: items,
+            profile,
+            priority: Default::default(),
+            budget: None,
+        };
+        let resp = self
+            .http
+            .post(self.url("/api/tasks"))
+            .json(&spec)
+            .send()
+            .await;
+        parse(self.check(resp)?).await
+    }
+
+    pub async fn modules(&self) -> Result<Vec<ModuleInfo>> {
+        let resp = self.http.get(self.url("/api/modules")).send().await;
+        parse(self.check(resp)?).await
+    }
+
+    pub async fn browse(
+        &self,
+        module: &str,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Entry>> {
+        let mut url = reqwest::Url::parse(&self.url("/api/modules"))?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("bad hub URL"))?
+            .push(module)
+            .push("items");
+        url.query_pairs_mut()
+            .append_pair("limit", &limit.to_string());
+        if let Some(q) = query {
+            url.query_pairs_mut().append_pair("q", q);
+        }
+        // Service modules may page through a slow server.
+        let resp = self
+            .http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(120))
+            .send()
+            .await;
+        parse(self.check(resp)?).await
+    }
+
+    pub async fn tasks(&self, limit: u32) -> Result<Vec<TaskInfo>> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/api/tasks?limit={limit}")))
             .send()
             .await;
         parse(self.check(resp)?).await

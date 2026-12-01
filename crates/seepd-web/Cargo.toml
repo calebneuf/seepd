@@ -13,8 +13,11 @@ seepd-edge.workspace = true
 seepd-link.workspace = true
 
 anyhow.workspace = true
+argon2.workspace = true
 askama.workspace = true
 axum.workspace = true
+blake3.workspace = true
+getrandom.workspace = true
 serde.workspace = true
 tokio.workspace = true
 tower.workspace = true

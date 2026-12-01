@@ -1,0 +1,203 @@
+//! Module tasks: fetch an original through a module, shrink it with an
+//! ffmpeg profile, publish it. Runs in the background; `GET /api/tasks`
+//! shows progress.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use seepd_core::{Config, Profile, TaskSpec};
+use seepd_modules::Registry;
+use tokio::sync::Semaphore;
+
+use crate::state::Hub;
+
+/// Profile names that mean "send the original as-is", overriding a
+/// module's default profile.
+const PASSTHROUGH: &[&str] = &["none", "original", "passthrough"];
+
+/// Runs module tasks for the hub.
+#[derive(Debug)]
+pub struct Jobs {
+    /// The hub they publish into.
+    pub hub: Arc<Hub>,
+    /// Configured modules.
+    pub modules: Registry,
+    profiles: BTreeMap<String, Profile>,
+    ffmpeg: PathBuf,
+    work: PathBuf,
+    slots: Semaphore,
+}
+
+impl Jobs {
+    /// `work` holds downloads and transcodes
+    /// in flight; anything left there from a previous run is removed.
+    pub fn new(hub: Arc<Hub>, modules: Registry, config: &Config, work: PathBuf) -> Result<Self> {
+        if work.exists() {
+            std::fs::remove_dir_all(&work)
+                .with_context(|| format!("clearing {}", work.display()))?;
+        }
+        std::fs::create_dir_all(&work)?;
+        let interrupted = hub.fail_interrupted()?;
+        if interrupted > 0 {
+            tracing::warn!(
+                interrupted,
+                "tasks interrupted by the last shutdown were marked failed"
+            );
+        }
+        Ok(Self {
+            hub,
+            modules,
+            profiles: config.hub.all_profiles(),
+            ffmpeg: config.hub.ffmpeg.clone(),
+            work,
+            slots: Semaphore::new(config.hub.max_jobs.max(1)),
+        })
+    }
+
+    /// Checks `spec` and queues one task per item ID in `spec.args`.
+    /// Returns the task IDs; the work happens in the background.
+    pub fn submit(self: &Arc<Self>, spec: &TaskSpec) -> Result<Vec<i64>> {
+        let Some((cfg, _)) = self.modules.get(&spec.module) else {
+            bail!("unknown module `{}` (see `seepd hub modules`)", spec.module);
+        };
+        if spec.args.is_empty() {
+            bail!(
+                "give at least one item ID (see `seepd hub browse {}`)",
+                spec.module
+            );
+        }
+        let profile = match spec.profile.as_deref().or(cfg.default_profile()) {
+            Some(p) if PASSTHROUGH.contains(&p) => None,
+            Some(p) => {
+                let profile = self.profiles.get(p).with_context(|| {
+                    let known: Vec<_> = self.profiles.keys().map(String::as_str).collect();
+                    format!("unknown profile `{p}`; known: {}, none", known.join(", "))
+                })?;
+                Some((p.to_owned(), profile.clone()))
+            }
+            None => None,
+        };
+        let mut ids = Vec::new();
+        for item in &spec.args {
+            let task_id = self.hub.create_task(
+                &spec.module,
+                std::slice::from_ref(item),
+                profile.as_ref().map(|(n, _)| n.as_str()),
+                "queued",
+            )?;
+            ids.push(task_id);
+            let jobs = self.clone();
+            let module = spec.module.clone();
+            let item = item.clone();
+            let profile = profile.clone().map(|(_, p)| p);
+            tokio::spawn(async move {
+                if let Err(err) = jobs.run(task_id, &module, &item, profile.as_ref()).await {
+                    tracing::warn!(task_id, module, item, "task failed: {err:#}");
+                    if let Err(e) =
+                        jobs.hub
+                            .set_task_state(task_id, "failed", Some(&format!("{err:#}")))
+                    {
+                        tracing::error!(task_id, "cannot record failure: {e:#}");
+                    }
+                }
+            });
+        }
+        Ok(ids)
+    }
+
+    async fn run(
+        &self,
+        task_id: i64,
+        module: &str,
+        item: &str,
+        profile: Option<&Profile>,
+    ) -> Result<()> {
+        let _slot = self.slots.acquire().await?;
+        let dir = self.work.join(format!("task-{task_id}"));
+        tokio::fs::create_dir_all(&dir).await?;
+        let result = self.run_in(task_id, module, item, profile, &dir).await;
+        if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
+            tracing::warn!(dir = %dir.display(), "cannot clean up: {e}");
+        }
+        result
+    }
+
+    async fn run_in(
+        &self,
+        task_id: i64,
+        module: &str,
+        item: &str,
+        profile: Option<&Profile>,
+        dir: &Path,
+    ) -> Result<()> {
+        let (_, m) = self.modules.get(module).context("module was removed")?;
+        self.hub.set_task_state(task_id, "fetching", None)?;
+        tracing::info!(task_id, module, item, "fetching");
+        let fetched = m.fetch(item, dir).await?;
+
+        let Some(profile) = profile else {
+            self.hub
+                .publish_file(
+                    task_id,
+                    &fetched.path,
+                    &fetched.title,
+                    fetched.kind.as_deref(),
+                )
+                .await?;
+            return Ok(());
+        };
+        self.hub.set_task_state(task_id, "transforming", None)?;
+        let out_dir = dir.join("out");
+        tokio::fs::create_dir_all(&out_dir).await?;
+        let out = out_dir.join(format!(
+            "{}.{}",
+            seepd_modules::safe_file_name(&fetched.title),
+            profile.ext
+        ));
+        tracing::info!(task_id, out = %out.display(), "transforming");
+        transform(&self.ffmpeg, &fetched.path, profile, &out).await?;
+        let before = tokio::fs::metadata(&fetched.path)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let after = tokio::fs::metadata(&out).await?.len();
+        tracing::info!(task_id, before, after, "transformed");
+        self.hub
+            .publish_file(task_id, &out, &fetched.title, Some(&profile.kind))
+            .await?;
+        Ok(())
+    }
+}
+
+/// Runs ffmpeg: `-i input <profile args> output`.
+pub async fn transform(ffmpeg: &Path, input: &Path, profile: &Profile, out: &Path) -> Result<()> {
+    let child = tokio::process::Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"])
+        .arg(input)
+        .args(&profile.ffmpeg)
+        .arg(out)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let child = match child {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bail!(
+            "ffmpeg not found at `{}`: install it, set `hub.ffmpeg`, or add with `--profile none`",
+            ffmpeg.display()
+        ),
+        Err(e) => return Err(e).context("starting ffmpeg"),
+    };
+    let output = child.wait_with_output().await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<_> = stderr.lines().rev().take(5).collect();
+        let tail: Vec<_> = tail.into_iter().rev().collect();
+        bail!("ffmpeg failed ({}): {}", output.status, tail.join(" | "));
+    }
+    Ok(())
+}

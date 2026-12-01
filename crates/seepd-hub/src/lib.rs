@@ -1,11 +1,14 @@
 //! The hub role: runs source modules, transforms content into small
 //! artifacts, and publishes them for edges to seep.
 //!
-//! Milestone M1 supports one module, `file`: publish a local file as-is.
+//! `file` publishes a local file as-is; every other module comes from
+//! `[[hub.module]]` in the config (see `seepd-modules`) and runs as a
+//! background task.
 
 mod api;
 mod blob_events;
 mod control;
+mod jobs;
 mod state;
 
 use std::future::Future;
@@ -20,6 +23,7 @@ use seepd_link::{BLOBS_ALPN, CONTROL_ALPN};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+pub use jobs::{Jobs, transform};
 pub use state::{Hub, PAIR_TICKET_TTL};
 
 /// Database migrations, oldest first. Append only.
@@ -32,6 +36,8 @@ pub const DIR: &str = "hub";
 pub struct RunningHub {
     /// Shared state, for in-process callers such as tests.
     pub state: Arc<Hub>,
+    /// Module task runner.
+    pub jobs: Arc<Jobs>,
     /// Where the local API is listening.
     pub api_addr: SocketAddr,
     router: iroh::protocol::Router,
@@ -46,6 +52,9 @@ impl RunningHub {
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating data directory {}", dir.display()))?;
 
+        // Check module settings (missing secrets, duplicate names) before
+        // opening anything else, so a config mistake fails fast and clean.
+        let modules = seepd_modules::Registry::new(&config.hub.modules)?;
         let db = seepd_db::open(&dir.join("hub.db"), MIGRATIONS).context("opening hub database")?;
         let key = seepd_link::identity::load_or_create(&dir.join("node.key"))?;
         let store = FsStore::load(dir.join("blobs"))
@@ -54,6 +63,7 @@ impl RunningHub {
         let endpoint = seepd_link::bind(&config.link, key).await?;
 
         let state = Arc::new(Hub::new(db, store.clone(), endpoint.clone())?);
+        let jobs = Arc::new(Jobs::new(state.clone(), modules, config, dir.join("work"))?);
         let blobs = BlobsProtocol::new(&store, Some(blob_events::blob_events(state.clone())));
         let router = iroh::protocol::Router::builder(endpoint)
             .accept(BLOBS_ALPN, blobs)
@@ -65,7 +75,7 @@ impl RunningHub {
             .with_context(|| format!("binding API on {}", config.hub.api_listen))?;
         let api_addr = listener.local_addr()?;
         let (api_stop, stop_rx) = oneshot::channel();
-        let app = api::router(state.clone());
+        let app = api::router(jobs.clone());
         let api_task = tokio::spawn(async move {
             axum::serve(listener, app)
                 .with_graceful_shutdown(async {
@@ -74,9 +84,15 @@ impl RunningHub {
                 .await
         });
 
-        tracing::info!(node_id = %state.node_id(), api = %api_addr, "hub ready");
+        tracing::info!(
+            node_id = %state.node_id(),
+            api = %api_addr,
+            modules = config.hub.modules.len(),
+            "hub ready"
+        );
         Ok(Self {
             state,
+            jobs,
             api_addr,
             router,
             api_stop,
@@ -168,6 +184,156 @@ mod tests {
         let got = waiter.await.unwrap().unwrap();
         assert_eq!(got.len(), 1);
         assert!(started.elapsed() < Duration::from_secs(5));
+        hub.shutdown().await.unwrap();
+    }
+
+    /// Polls until task `id` leaves the in-flight states.
+    async fn wait_task(hub: &RunningHub, id: i64) -> seepd_core::api::TaskInfo {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let task = hub
+                .state
+                .tasks(50)
+                .unwrap()
+                .into_iter()
+                .find(|t| t.id == id)
+                .unwrap();
+            if !matches!(task.state.as_str(), "queued" | "fetching" | "transforming") {
+                return task;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "task {id} stuck in {}",
+                task.state
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn folder_config(root: &std::path::Path, watch: &std::path::Path) -> Config {
+        let mut config = test_config(root);
+        config.hub.modules.push(seepd_core::ModuleConfig::Folder(
+            seepd_core::module::FolderModule {
+                name: "watch".into(),
+                path: watch.to_path_buf(),
+                profile: None,
+            },
+        ));
+        config
+    }
+
+    fn settle(path: &std::path::Path) {
+        let old = std::time::SystemTime::now() - Duration::from_secs(600);
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn module_task_fetches_and_publishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let watch = dir.path().join("watch");
+        std::fs::create_dir(&watch).unwrap();
+        let file = watch.join("Talk 1.mp4");
+        std::fs::write(&file, b"not really a video").unwrap();
+        settle(&file);
+        let hub = RunningHub::start(&folder_config(&dir.path().join("data"), &watch))
+            .await
+            .unwrap();
+
+        let entries = hub
+            .jobs
+            .modules
+            .get("watch")
+            .unwrap()
+            .1
+            .list(None, 10)
+            .await
+            .unwrap();
+        assert_eq!(entries[0].id, "Talk 1.mp4");
+
+        let spec = |args: &[&str], profile: Option<&str>| seepd_core::TaskSpec {
+            module: "watch".into(),
+            args: args.iter().map(|s| (*s).to_owned()).collect(),
+            profile: profile.map(str::to_owned),
+            priority: Default::default(),
+            budget: None,
+        };
+        let ids = hub
+            .jobs
+            .submit(&spec(&["Talk 1.mp4", "missing.mp4"], None))
+            .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(wait_task(&hub, ids[0]).await.state, "ready");
+        let failed = wait_task(&hub, ids[1]).await;
+        assert_eq!(failed.state, "failed");
+        assert!(failed.error.unwrap().contains("missing.mp4"));
+
+        let feed = hub.state.feed(0, 10, Duration::ZERO).await.unwrap();
+        assert_eq!(feed.len(), 1);
+        assert_eq!(feed[0].title, "Talk 1");
+        assert_eq!(feed[0].kind, "video");
+        assert!(file.exists(), "folder originals are never deleted");
+
+        assert!(
+            hub.jobs
+                .submit(&spec(&["x"], Some("no-such-profile")))
+                .is_err()
+        );
+        assert!(hub.jobs.submit(&spec(&[], None)).is_err());
+        hub.shutdown().await.unwrap();
+    }
+
+    /// Needs ffmpeg with libopus on PATH; skipped otherwise.
+    #[tokio::test]
+    async fn profile_transcodes_with_ffmpeg() {
+        let has_ffmpeg = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_ffmpeg {
+            eprintln!("skipping: ffmpeg not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let watch = dir.path().join("watch");
+        std::fs::create_dir(&watch).unwrap();
+        let wav = watch.join("tone.wav");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("sine=frequency=440:duration=5")
+            .arg(&wav)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        settle(&wav);
+        let wav_size = std::fs::metadata(&wav).unwrap().len();
+
+        let hub = RunningHub::start(&folder_config(&dir.path().join("data"), &watch))
+            .await
+            .unwrap();
+        let ids = hub
+            .jobs
+            .submit(&seepd_core::TaskSpec {
+                module: "watch".into(),
+                args: vec!["tone.wav".into()],
+                profile: Some("audio-speech".into()),
+                priority: Default::default(),
+                budget: None,
+            })
+            .unwrap();
+        let task = wait_task(&hub, ids[0]).await;
+        assert_eq!(task.state, "ready", "{:?}", task.error);
+        let feed = hub.state.feed(0, 10, Duration::ZERO).await.unwrap();
+        assert_eq!(feed[0].blobs[0].name, "tone.opus");
+        assert_eq!(feed[0].kind, "audio");
+        assert!(
+            feed[0].total_size() * 5 < wav_size,
+            "speech profile shrinks audio"
+        );
         hub.shutdown().await.unwrap();
     }
 }

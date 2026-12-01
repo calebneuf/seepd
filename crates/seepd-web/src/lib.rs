@@ -1,12 +1,14 @@
 //! The seepd web pages.
 //!
-//! Today: the edge page, served on the van's LAN by `seepd edge`. It reads
+//! Today: the edge page, served on the van's LAN by `seepd edge`, with an
+//! optional password ([`auth`]). It reads
 //! and changes state only through `seepd-edge`'s public functions (which go
 //! through the database), so it can never get in the seeper's way.
 //!
 //! Everything (styles, script, templates) is compiled into the binary: the
 //! page must load with no internet at all.
 
+pub mod auth;
 mod edge;
 mod view;
 

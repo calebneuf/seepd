@@ -62,6 +62,11 @@
     busy = true;
     try {
       const response = await fetch("/live", { cache: "no-store" });
+      // Logged out (password set or changed elsewhere): reload to the login form.
+      if (response.status === 401) {
+        location.reload();
+        return;
+      }
       if (!response.ok) return;
       const next = document.createElement("main");
       next.innerHTML = await response.text();

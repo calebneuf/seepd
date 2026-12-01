@@ -11,13 +11,15 @@ publish.workspace = true
 seepd-core.workspace = true
 seepd-db.workspace = true
 seepd-link.workspace = true
+seepd-modules.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "process"] }
 tracing.workspace = true
 
 [dev-dependencies]

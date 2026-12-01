@@ -53,20 +53,40 @@ enum HubCommand {
     Run,
     /// Create a one-time ticket for pairing an edge.
     Pair,
-    /// Give the running hub a task.
-    #[command(subcommand)]
-    Add(AddCommand),
+    /// Queue items: `add <module> <id>...`, or `add file <path>` for a file on
+    /// the hub machine. Find IDs with `seepd hub browse <module>`.
+    Add {
+        /// `file`, or a module name from `seepd hub modules`.
+        module: String,
+        /// Item IDs (or a path for `file`).
+        #[arg(required = true)]
+        items: Vec<String>,
+        /// Transform profile, e.g. `video-480p`, `audio-speech`, or `none` to
+        /// send the original. Defaults to the module's `profile`.
+        #[arg(short, long)]
+        profile: Option<String>,
+    },
+    /// List configured modules (from `[[hub.module]]` in the config).
+    Modules,
+    /// List what a module offers. Browse into a folder entry (series,
+    /// channel, feed) by passing its ID as the query.
+    Browse {
+        /// Module name.
+        module: String,
+        /// Search text or folder ID.
+        query: Option<String>,
+        /// Most entries to show.
+        #[arg(short = 'n', long, default_value_t = 30)]
+        limit: usize,
+    },
+    /// Show recent tasks and their state.
+    Tasks {
+        /// Most tasks to show.
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: u32,
+    },
     /// Show the running hub's status.
     Status,
-}
-
-#[derive(Debug, Subcommand)]
-enum AddCommand {
-    /// Publish a file on the hub machine as-is.
-    File {
-        /// Path to the file, as seen by the hub.
-        path: PathBuf,
-    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -91,6 +111,15 @@ enum EdgeCommand {
     },
     /// Resume after a pause.
     Resume,
+    /// Set the web page's password (prompts for it). Logs out every device.
+    Password {
+        /// Remove the password: the page is open to the LAN again.
+        #[arg(long, conflicts_with = "stdin")]
+        clear: bool,
+        /// Read the password from the first line of stdin (for scripts).
+        #[arg(long)]
+        stdin: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -141,11 +170,89 @@ async fn hub_command(config_path: &Path, cmd: HubCommand) -> Result<()> {
             );
             println!("  seepd edge pair {}", code.ticket);
         }
-        HubCommand::Add(AddCommand::File { path }) => {
-            let path = std::path::absolute(&path)
-                .with_context(|| format!("resolving {}", path.display()))?;
-            let created = client()?.add_file(&path).await?;
-            println!("published {} (task {})", path.display(), created.task_id);
+        HubCommand::Add {
+            module,
+            items,
+            profile,
+        } if module == "file" => {
+            if profile.is_some() {
+                bail!("`add file` publishes as-is; use a `folder` module to apply a profile");
+            }
+            for path in items {
+                let path =
+                    std::path::absolute(&path).with_context(|| format!("resolving {path}"))?;
+                let created = client()?.add_file(&path).await?;
+                println!("published {} (task {})", path.display(), created.task_id);
+            }
+        }
+        HubCommand::Add {
+            module,
+            items,
+            profile,
+        } => {
+            let created = client()?.add(&module, items, profile).await?;
+            let ids: Vec<_> = created.task_ids.iter().map(i64::to_string).collect();
+            println!(
+                "queued task(s) {}; watch with `seepd hub tasks`",
+                ids.join(", ")
+            );
+        }
+        HubCommand::Modules => {
+            let modules = client()?.modules().await?;
+            if modules.is_empty() {
+                println!("no modules configured; add [[hub.module]] tables to the config");
+            }
+            for m in modules {
+                let profile = m
+                    .profile
+                    .map(|p| format!("  profile={p}"))
+                    .unwrap_or_default();
+                println!(
+                    "{:<14} {:<14} {:<8} {}{profile}",
+                    m.name, m.kind, m.transport, m.target
+                );
+            }
+        }
+        HubCommand::Browse {
+            module,
+            query,
+            limit,
+        } => {
+            let entries = client()?.browse(&module, query.as_deref(), limit).await?;
+            if entries.is_empty() {
+                println!("nothing found");
+            }
+            for e in &entries {
+                let marker = if e.kind == "folder" { "+" } else { " " };
+                let size = e.size.map(|s| ByteSize(s).human()).unwrap_or_default();
+                let group = e
+                    .group
+                    .as_deref()
+                    .map(|g| format!("  [{g}]"))
+                    .unwrap_or_default();
+                println!("{marker} {:<24} {:>9}  {}{group}", e.id, size, e.title);
+            }
+            if entries.iter().any(|e| e.kind == "folder") {
+                println!(
+                    "
++ = folder: `seepd hub browse {module} <id>` to look inside"
+                );
+            }
+        }
+        HubCommand::Tasks { limit } => {
+            for t in client()?.tasks(limit).await? {
+                let profile = t.profile.map(|p| format!(" -> {p}")).unwrap_or_default();
+                println!(
+                    "{:>5}  {:<12} {} {}{profile}",
+                    t.id,
+                    t.state,
+                    t.module,
+                    t.args.join(" ")
+                );
+                if let Some(err) = t.error {
+                    println!("       {err}");
+                }
+            }
         }
         HubCommand::Status => {
             let status = client()?.status().await?;
@@ -182,6 +289,26 @@ async fn edge_command(config_path: &Path, cmd: EdgeCommand) -> Result<()> {
         EdgeCommand::Resume => {
             seepd_edge::resume(&config)?;
             println!("resumed");
+        }
+        EdgeCommand::Password { clear: true, .. } => {
+            seepd_web::auth::clear_password(&config)?;
+            println!("password removed: anyone on the LAN can use the page");
+        }
+        EdgeCommand::Password { stdin, .. } => {
+            let password = if stdin {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line.trim_end_matches(['\r', '\n']).to_owned()
+            } else {
+                let first = rpassword::prompt_password("New password: ")?;
+                let again = rpassword::prompt_password("Again: ")?;
+                if first != again {
+                    bail!("the two passwords are different");
+                }
+                first
+            };
+            seepd_web::auth::set_password(&config, &password)?;
+            println!("password set; every device must log in again");
         }
     }
     Ok(())
