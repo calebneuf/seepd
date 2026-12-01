@@ -1,0 +1,14 @@
+[package]
+name = "seepd-link"
+description = "The seepd link layer: rate control now, iroh transport and pairing next."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+seepd-core.workspace = true
+
+[lints]
+workspace = true

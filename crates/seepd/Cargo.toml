@@ -1,0 +1,22 @@
+[package]
+name = "seepd"
+description = "Trickle-sync media and data daemon for slow, metered, or intermittent links."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+seepd-core.workspace = true
+seepd-edge.workspace = true
+seepd-hub.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

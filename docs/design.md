@@ -279,6 +279,7 @@ Workspace layout:
 ```
 crates/
   seepd-core/      # types, task model, profiles, manifest logic (no I/O policy)
+  seepd-db/        # SQLite open + append-only migrations
   seepd-link/      # iroh endpoint, pairing, rate controller
   seepd-hub/       # task queue, module host, transcode pipeline
   seepd-edge/      # seeper, library, eviction
@@ -287,7 +288,9 @@ crates/
   seepd/           # the binary: `seepd hub|edge|ctl`
 ```
 
-`seepd-core` must never depend on a module crate.
+`seepd-core` must never depend on a module crate. Crates are added when the
+milestone that needs them lands; `seepd-web` and `seepd-modules` do not exist
+yet.
 
 ## 8. Setup and operations
 

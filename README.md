@@ -10,8 +10,20 @@ using for real work.
 
 You give seepd a task. It seeps on it. Later, it is just there.
 
-> Status: **design phase.** No runnable code yet. See [docs/design.md](docs/design.md)
+> Status: **early skeleton (M0).** The binary starts, reads config, and
+> prepares its databases; nothing seeps yet. See [docs/design.md](docs/design.md)
 > and [ROADMAP.md](ROADMAP.md).
+
+## Build
+
+Requires Rust 1.85 or newer.
+
+```sh
+cargo build --release
+./target/release/seepd config init   # writes seepd.toml with defaults
+./target/release/seepd hub           # or: seepd edge
+cargo test
+```
 
 ## Why
 

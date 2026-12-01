@@ -1,0 +1,21 @@
+[package]
+name = "seepd-edge"
+description = "The seepd edge role: seeps content from the hub and serves it locally."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+seepd-core.workspace = true
+seepd-db.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
