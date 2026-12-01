@@ -1,0 +1,8 @@
+target
+van-data
+data
+.git
+*.db
+*.db-wal
+*.db-shm
+.env
