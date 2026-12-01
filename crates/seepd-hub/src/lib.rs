@@ -133,6 +133,8 @@ mod tests {
         assert_eq!(feed.len(), 1);
         assert_eq!(feed[0].item_id, item_id);
         assert_eq!(feed[0].blobs[0].name, "hello.txt");
+        assert_eq!(feed[0].title, "hello", "titled without the extension");
+        assert_eq!(feed[0].kind, "file");
         assert_eq!(feed[0].total_size(), 10);
         hub.shutdown().await.unwrap();
 

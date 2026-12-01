@@ -25,6 +25,22 @@ impl Manifest {
     }
 }
 
+/// Guesses an item kind from a file name: `video`, `audio`, `image`, or
+/// `file`.
+#[must_use]
+pub fn kind_of_file_name(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "webm" | "mp4" | "m4v" | "mkv" | "mov" | "ogv" | "avi" => "video",
+        "opus" | "ogg" | "oga" | "mp3" | "m4a" | "aac" | "flac" | "wav" => "audio",
+        "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" => "image",
+        _ => "file",
+    }
+}
+
 /// A content-addressed blob that belongs to an item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlobRef {

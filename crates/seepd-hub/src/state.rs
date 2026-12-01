@@ -179,6 +179,11 @@ impl Hub {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .context("path has no file name")?;
+        // "Episode 3.webm" is titled "Episode 3"; the blob keeps the full name.
+        let title = path
+            .file_stem()
+            .map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
+        let kind = seepd_core::manifest::kind_of_file_name(&name);
         let args = serde_json::to_string(&[path.display().to_string()])?;
 
         let task_id = {
@@ -212,8 +217,8 @@ impl Hub {
             let mut db = lock(&self.db);
             let tx = db.transaction()?;
             tx.execute(
-                "INSERT INTO items (task_id, title, kind) VALUES (?1, ?2, 'file')",
-                params![task_id, name],
+                "INSERT INTO items (task_id, title, kind) VALUES (?1, ?2, ?3)",
+                params![task_id, title, kind],
             )?;
             let item_id = tx.last_insert_rowid();
             tx.execute(

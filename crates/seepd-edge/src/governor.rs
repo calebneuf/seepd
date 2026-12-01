@@ -67,18 +67,23 @@ impl Governor {
         };
 
         let busy = edge.busy.load(Ordering::Relaxed);
-        let rate = if !config.adaptive.enabled || ceiling.0 == 0 {
-            ceiling
-        } else if busy {
-            // Probe only while transferring: an idle link needs no yielding,
-            // and probes would be wasted bytes.
+        // Probe only while transferring: an idle link needs no yielding and
+        // the feed long-poll already notices outages. While transferring the
+        // probe doubles as a heartbeat; a stalled blob stream would otherwise
+        // only fail at QUIC's idle timeout.
+        let rtt = if busy && ceiling.0 > 0 {
             let started = Instant::now();
             proto::call(control, &Request::Ping).await?;
             let rtt = started.elapsed();
             self.last_rtt = Some(rtt);
-            self.controller.on_rtt(rtt, ceiling, Instant::now())
+            Some(rtt)
         } else {
-            self.controller.rate(ceiling)
+            None
+        };
+        let rate = match rtt {
+            _ if !config.adaptive.enabled || ceiling.0 == 0 => ceiling,
+            Some(rtt) => self.controller.on_rtt(rtt, ceiling, Instant::now()),
+            None => self.controller.rate(ceiling),
         };
 
         if needs_resend(self.sent, rate) {
@@ -103,6 +108,7 @@ impl Governor {
             rtt_ms: self.last_rtt.map(|d| d.as_millis() as u64),
             base_rtt_ms: self.controller.base_rtt().map(|d| d.as_millis() as u64),
             updated_at: now_unix,
+            error: None,
         };
         set_state(&edge.db(), KEY_LINK_STATS, &serde_json::to_string(&stats)?)?;
         Ok(())

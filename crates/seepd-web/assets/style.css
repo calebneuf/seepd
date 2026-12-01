@@ -1,0 +1,358 @@
+/* seepd edge page.
+ *
+ * Offline by design: system fonts only, no external requests. Dark is the
+ * default (it is mostly used at night in a van); light follows the device.
+ * The one expressive element is the headline sentence and the tide line
+ * under it. Everything else is a quiet list.
+ */
+
+:root {
+  --basalt: #16232a;
+  --slate: #203139;
+  --rule: #2c424b;
+  --mist: #e4ece8;
+  --lichen: #93ac9e;
+  --tide: #5da9a6;
+  --tide-deep: #3d7f7d;
+  --lamp: #e2a845;
+  --on-lamp: #16232a;
+
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+
+  --step-0: 1rem;
+  --step-1: 1.125rem;
+  --step-hero: clamp(2rem, 1.2rem + 3.6vw, 3.25rem);
+
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --basalt: #eef3f1;
+    --slate: #e1e9e6;
+    --rule: #c9d6d1;
+    --mist: #1b2a30;
+    --lichen: #4f6a5f;
+    --tide: #2f8582;
+    --tide-deep: #2f8582;
+    --lamp: #b97812;
+    --on-lamp: #ffffff;
+    color-scheme: light;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--basalt);
+  color: var(--mist);
+  font: 400 var(--step-0) / 1.5 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--lamp);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* ---- frame ---------------------------------------------------------- */
+
+.bar,
+.page {
+  width: min(44rem, 100% - 2rem);
+  margin-inline: auto;
+}
+
+.bar {
+  padding-block: 1.25rem 0;
+}
+
+.mark {
+  font-family: var(--serif);
+  font-size: var(--step-1);
+  color: var(--lichen);
+  text-decoration: none;
+}
+
+.page {
+  padding-block: 2.5rem 4rem;
+}
+
+/* ---- hero ----------------------------------------------------------- */
+
+.headline {
+  font-family: var(--serif);
+  font-size: var(--step-hero);
+  font-weight: 500;
+  line-height: 1.08;
+  letter-spacing: -0.01em;
+  margin: 0;
+  max-width: 18ch;
+  text-wrap: balance;
+}
+
+.detail {
+  margin: 0.75rem 0 0;
+  max-width: 36rem;
+  color: var(--lichen);
+  font-size: var(--step-1);
+}
+
+.hero[data-mood="stopped"] .detail,
+.hero[data-mood="offline"] .detail {
+  color: var(--lamp);
+}
+
+/* The tide line: what is flowing right now, against the cap. */
+.tide {
+  position: relative;
+  margin-top: 2rem;
+  height: 0.375rem;
+  background: var(--slate);
+  border-radius: 1rem;
+  overflow: hidden;
+}
+
+.tide > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--tide-deep), var(--tide) 60%, var(--tide-deep));
+  background-size: 200% 100%;
+  animation: drift 6s linear infinite;
+  transition: width 1.2s ease-out;
+}
+
+@keyframes drift {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+.tide-note {
+  margin: 0.5rem 0 0;
+  color: var(--lichen);
+  font-size: 0.875rem;
+}
+
+.error {
+  margin: 1.5rem 0 0;
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--lamp);
+  background: var(--slate);
+}
+
+/* ---- controls ------------------------------------------------------- */
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 2rem;
+}
+
+.controls-label {
+  flex-basis: 100%;
+  color: var(--lichen);
+  font-size: 0.875rem;
+}
+
+button {
+  font: inherit;
+  font-size: 0.9375rem;
+  padding: 0.5rem 0.9rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--rule);
+  background: transparent;
+  color: var(--mist);
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--lichen);
+}
+
+button.act {
+  background: var(--lamp);
+  border-color: var(--lamp);
+  color: var(--on-lamp);
+  font-weight: 600;
+}
+
+.pair {
+  margin-top: 2rem;
+}
+
+.pair label {
+  display: block;
+  color: var(--lichen);
+  font-size: 0.875rem;
+  margin-bottom: 0.375rem;
+}
+
+.pair-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.pair input {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--rule);
+  background: var(--slate);
+  color: var(--mist);
+}
+
+/* ---- lists ---------------------------------------------------------- */
+
+.list {
+  margin-top: 3.5rem;
+}
+
+.list h2 {
+  font-family: var(--serif);
+  font-weight: 500;
+  font-size: 1.375rem;
+  margin: 0 0 0.5rem;
+}
+
+.list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 1rem;
+  align-items: baseline;
+  padding-block: 0.875rem;
+  border-top: 1px solid var(--rule);
+}
+
+.row .title {
+  overflow-wrap: anywhere;
+}
+
+.row.done .title {
+  text-decoration: none;
+  font-size: var(--step-1);
+}
+
+.row.done .title:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--tide);
+  text-underline-offset: 0.2em;
+}
+
+.row .meta {
+  color: var(--lichen);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+.row.incoming {
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    "title state"
+    "fill  fill"
+    "meta  meta";
+}
+
+.row.incoming .title {
+  grid-area: title;
+}
+
+.row.incoming .state {
+  grid-area: state;
+  color: var(--tide);
+  font-size: 0.875rem;
+}
+
+.row.incoming[data-state="waiting"] .state {
+  color: var(--lichen);
+}
+
+.row.incoming .fill {
+  grid-area: fill;
+  display: block;
+  height: 0.1875rem;
+  margin-top: 0.5rem;
+  background: var(--slate);
+  border-radius: 1rem;
+  overflow: hidden;
+}
+
+.row.incoming .fill > span {
+  display: block;
+  height: 100%;
+  background: var(--tide);
+  transition: width 1.2s ease-out;
+}
+
+.row.incoming .meta {
+  grid-area: meta;
+  margin-top: 0.375rem;
+}
+
+/* ---- item page ------------------------------------------------------ */
+
+.back {
+  display: inline-block;
+  color: var(--lichen);
+  margin-bottom: 1.5rem;
+  text-decoration: none;
+}
+
+.back:hover {
+  color: var(--mist);
+}
+
+.player {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  margin-top: 2rem;
+  border-radius: 0.375rem;
+  background: #000;
+}
+
+audio.player {
+  background: transparent;
+}
+
+.hint {
+  color: var(--lichen);
+  font-size: 0.875rem;
+  margin-top: 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tide > span {
+    animation: none;
+  }
+  .tide > span,
+  .row.incoming .fill > span {
+    transition: none;
+  }
+}

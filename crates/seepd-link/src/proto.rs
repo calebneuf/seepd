@@ -4,6 +4,8 @@
 //! document terminated by the end of the stream. Simple to debug, and the
 //! messages are tiny next to the media they describe.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result, bail};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use seepd_core::{Manifest, Rate};
@@ -80,8 +82,26 @@ impl Response {
     }
 }
 
-/// Sends one request on a new stream and waits for its response.
+/// How long the hub gets to answer, on top of any long-poll wait. A dead
+/// link otherwise goes unnoticed until QUIC's idle timeout.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Sends one request on a new stream and waits for its response, giving up
+/// after [`REPLY_TIMEOUT`] (plus the long-poll wait for feed requests).
 pub async fn call(conn: &Connection, request: &Request) -> Result<Response> {
+    let wait = match request {
+        Request::Feed { wait_secs, .. } => {
+            Duration::from_secs(u64::from((*wait_secs).min(MAX_FEED_WAIT_SECS)))
+        }
+        _ => Duration::ZERO,
+    };
+    let limit = REPLY_TIMEOUT + wait;
+    tokio::time::timeout(limit, exchange(conn, request))
+        .await
+        .map_err(|_| anyhow::anyhow!("hub did not answer within {} s", limit.as_secs()))?
+}
+
+async fn exchange(conn: &Connection, request: &Request) -> Result<Response> {
     let (mut send, mut recv) = conn.open_bi().await.context("opening control stream")?;
     write_json(&mut send, request).await?;
     let response: Response = read_json(&mut recv).await?;

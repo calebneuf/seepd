@@ -12,6 +12,7 @@ seepd-core.workspace = true
 seepd-edge.workspace = true
 seepd-hub.workspace = true
 seepd-link.workspace = true
+seepd-web.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true

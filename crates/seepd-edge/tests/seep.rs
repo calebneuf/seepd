@@ -43,7 +43,7 @@ async fn seeps_a_file_end_to_end() {
     std::fs::write(&second, b"second").unwrap();
     hub.state.ingest_file(&second).await.unwrap();
     let status = wait_for(&edge_cfg, Duration::from_secs(30), |i| {
-        i.title == "notes.txt" && i.state == "complete"
+        i.title == "notes" && i.state == "complete"
     })
     .await;
     assert_eq!(

@@ -171,6 +171,9 @@ pub struct LinkStats {
     pub base_rtt_ms: Option<u64>,
     /// Unix time of this sample; old samples mean the seeper is not running.
     pub updated_at: i64,
+    /// Why the hub can't be reached, when `state` is `offline`.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 impl LinkStats {
@@ -182,12 +185,14 @@ impl LinkStats {
 }
 
 /// One item's progress, as stored on the edge.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ItemStatus {
     /// Edge-local item ID.
     pub id: i64,
     /// Title from the hub.
     pub title: String,
+    /// `file`, `video`, `audio`, `article`, ...
+    pub kind: String,
     /// `pending`, `seeping`, `complete`, or `evicted`.
     pub state: String,
     /// Total bytes.
@@ -197,7 +202,7 @@ pub struct ItemStatus {
 }
 
 /// Overall edge status.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EdgeStatus {
     /// Paired hub, if any.
     pub hub: Option<String>,
@@ -243,7 +248,7 @@ pub fn status(config: &Config) -> Result<EdgeStatus> {
         .transpose()?
         .map(|addr| addr.id.to_string());
     let mut stmt = db.prepare(
-        "SELECT i.id, i.title, i.state,
+        "SELECT i.id, i.title, i.state, i.kind,
                 coalesce(sum(b.size), 0), coalesce(sum(b.have_bytes), 0)
          FROM items i LEFT JOIN item_blobs b ON b.item_id = i.id
          GROUP BY i.id ORDER BY i.id DESC",
@@ -254,8 +259,9 @@ pub fn status(config: &Config) -> Result<EdgeStatus> {
                 id: r.get(0)?,
                 title: r.get(1)?,
                 state: r.get(2)?,
-                size: u64::try_from(r.get::<_, i64>(3)?).unwrap_or(0),
-                have: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+                kind: r.get(3)?,
+                size: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
+                have: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -271,6 +277,55 @@ pub fn status(config: &Config) -> Result<EdgeStatus> {
         link,
         now,
     })
+}
+
+/// A finished item's files, as they sit in the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LibraryItem {
+    /// Edge-local item ID.
+    pub id: i64,
+    /// Title from the hub.
+    pub title: String,
+    /// `file`, `video`, `audio`, ...
+    pub kind: String,
+    /// `(file name, size)` in blob order. Names are already safe for the
+    /// local file system.
+    pub files: Vec<(String, u64)>,
+    /// The item's folder.
+    pub dir: PathBuf,
+}
+
+/// Looks up a finished item. `None` if it does not exist or is incomplete.
+pub fn library_item(config: &Config, id: i64) -> Result<Option<LibraryItem>> {
+    let dir = edge_dir(config)?;
+    let db = open_db(&dir)?;
+    let Some((title, kind)) = db
+        .query_row(
+            "SELECT title, kind FROM items WHERE id = ?1 AND state = 'complete'",
+            params![id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let mut stmt =
+        db.prepare("SELECT name, size FROM item_blobs WHERE item_id = ?1 ORDER BY position")?;
+    let files = stmt
+        .query_map(params![id], |r| {
+            Ok((
+                safe_file_name(&r.get::<_, String>(0)?),
+                u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(Some(LibraryItem {
+        id,
+        title,
+        kind,
+        files,
+        dir: dir.join("library").join(id.to_string()),
+    }))
 }
 
 fn paused_until(db: &Connection) -> Result<Option<i64>> {

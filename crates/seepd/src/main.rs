@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use seepd_core::units::human_secs;
 use seepd_core::{ByteSize, Config, HumanDuration, Rate};
 use seepd_link::PairTicket;
 use tracing_subscriber::EnvFilter;
@@ -161,7 +162,7 @@ async fn edge_command(config_path: &Path, cmd: EdgeCommand) -> Result<()> {
     match cmd {
         EdgeCommand::Run => {
             init_logging(&config);
-            seepd_edge::run(&config, shutdown_signal()).await?;
+            run_edge(&config).await?;
         }
         EdgeCommand::Pair { ticket, name } => {
             init_logging(&config);
@@ -206,6 +207,12 @@ fn print_edge_status(status: &seepd_edge::EdgeStatus) {
         Some(link) if link.is_fresh(status.now) && link.state == "paused" => {
             println!("link: paused, no data moving");
         }
+        Some(link) if link.is_fresh(status.now) && link.state == "offline" => {
+            println!(
+                "link: can't reach the hub, retrying ({})",
+                link.error.as_deref().unwrap_or("no details")
+            );
+        }
         Some(link) if link.is_fresh(status.now) => {
             let mut line = format!(
                 "link: {}, receiving {} (allowed {} of {} cap)",
@@ -247,17 +254,6 @@ fn print_edge_status(status: &seepd_edge::EdgeStatus) {
             ByteSize(item.size).human(),
             item.title
         );
-    }
-}
-
-/// `3725` → `"1h 2m"`, `45` → `"45s"`.
-fn human_secs(secs: u64) -> String {
-    let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
-    match (d, h, m) {
-        (0, 0, 0) => format!("{s}s"),
-        (0, 0, _) => format!("{m}m {s}s"),
-        (0, _, _) => format!("{h}h {m}m"),
-        _ => format!("{d}d {h}h"),
     }
 }
 
@@ -306,6 +302,30 @@ fn init_logging(config: &Config) {
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&config.general.log));
     tracing_subscriber::fmt().with_env_filter(filter).init();
+}
+
+/// Runs the seeper and, unless disabled, the edge page beside it. The page
+/// is a convenience: if it fails (say, its port is taken) seeping continues.
+async fn run_edge(config: &Config) -> Result<()> {
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let page = config.edge.ui.enabled.then(|| {
+        let mut stopped = stopped.clone();
+        let config = config.clone();
+        tokio::spawn(async move {
+            let until_stopped = async move {
+                let _ = stopped.wait_for(|s| *s).await;
+            };
+            if let Err(err) = seepd_web::serve_edge(config, until_stopped).await {
+                tracing::error!("edge page stopped: {err:#}");
+            }
+        })
+    });
+    let result = seepd_edge::run(config, shutdown_signal()).await;
+    stop.send(true).ok();
+    if let Some(page) = page {
+        page.await.ok();
+    }
+    result
 }
 
 async fn shutdown_signal() {

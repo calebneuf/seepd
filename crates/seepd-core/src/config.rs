@@ -108,6 +108,29 @@ pub struct EdgeConfig {
     pub schedule: Vec<ScheduleRule>,
     /// Back off automatically when the link gets busy.
     pub adaptive: AdaptiveConfig,
+    /// The web page for watching and managing the edge.
+    pub ui: UiConfig,
+}
+
+/// The edge's web page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Serve the page while `seepd edge` runs.
+    pub enabled: bool,
+    /// Where to listen. The default is reachable from the whole LAN so
+    /// phones and TVs in the van can use it; it has no login yet, so use
+    /// `127.0.0.1:8791` on a network you don't trust.
+    pub listen: SocketAddr,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: SocketAddr::from(([0, 0, 0, 0], 8791)),
+        }
+    }
 }
 
 impl Default for EdgeConfig {
@@ -117,6 +140,7 @@ impl Default for EdgeConfig {
             quota: ByteSize(100_000_000_000),
             schedule: Vec::new(),
             adaptive: AdaptiveConfig::default(),
+            ui: UiConfig::default(),
         }
     }
 }
@@ -169,13 +193,21 @@ impl Config {
         Ok(toml::from_str(text)?)
     }
 
-    /// Reads and parses a config file.
+    /// Reads and parses a config file. A relative `data_dir` is taken as
+    /// relative to the file's folder, so `seepd -c /etc/seepd/seepd.toml`
+    /// works from any working directory.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
             path: path.to_owned(),
             source,
         })?;
-        Self::from_toml_str(&text)
+        let mut config = Self::from_toml_str(&text)?;
+        if config.general.data_dir.is_relative()
+            && let Some(dir) = path.parent()
+        {
+            config.general.data_dir = dir.join(&config.general.data_dir);
+        }
+        Ok(config)
     }
 
     /// Renders the config as TOML.
@@ -240,6 +272,25 @@ mod tests {
         assert!(cfg.edge.adaptive.enabled);
         let text = cfg.to_toml_string().unwrap();
         assert_eq!(Config::from_toml_str(&text).unwrap(), cfg);
+    }
+
+    #[test]
+    fn relative_data_dir_follows_the_config_file() {
+        let dir = std::env::temp_dir().join(format!("seepd-cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("seepd.toml");
+        std::fs::write(
+            &path,
+            "[general]
+data_dir = \"van-data\"
+",
+        )
+        .unwrap();
+        assert_eq!(
+            Config::load(&path).unwrap().general.data_dir,
+            dir.join("van-data")
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

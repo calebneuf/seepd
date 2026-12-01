@@ -24,19 +24,23 @@ use futures_lite::StreamExt;
 use iroh::endpoint::Connection;
 use iroh_blobs::Hash;
 use iroh_blobs::api::remote::GetProgressItem;
-use seepd_core::Manifest;
+use seepd_core::{LinkMode, Manifest};
 use seepd_db::rusqlite::{OptionalExtension, params};
 use seepd_link::proto::{self, MAX_FEED_WAIT_SECS, Request, Response};
 use seepd_link::{BLOBS_ALPN, CONTROL_ALPN, EndpointAddr};
 
 use crate::governor::Governor;
-use crate::{Edge, KEY_FEED_CURSOR, KEY_HUB_ADDR, get_state, safe_file_name, set_state};
+use crate::{
+    Edge, KEY_FEED_CURSOR, KEY_HUB_ADDR, KEY_LINK_STATS, LinkStats, get_state, safe_file_name,
+    set_state,
+};
 
 const FEED_BATCH: u32 = 100;
 const RETRY_MIN: Duration = Duration::from_secs(2);
 const RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 const UNPAIRED_RECHECK: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
+const OFFLINE_HEARTBEAT: Duration = Duration::from_secs(5);
 
 struct PendingItem {
     id: i64,
@@ -91,9 +95,24 @@ impl Edge {
                 result = self.session(hub, &mut backoff, &mut governor) => result,
             };
             tracing::warn!(retry_in = ?backoff, "link session ended: {err:#}");
-            tokio::select! {
-                () = &mut shutdown => return,
-                () = tokio::time::sleep(backoff) => {}
+            if self.config.link.mode == LinkMode::Direct {
+                tracing::info!(
+                    "direct mode reaches the hub only at the address it had when pairing; \n                     give the hub a fixed [link] bind port, or use mode = \"n0\""
+                );
+            }
+            // Keep status fresh while waiting, so the page says "can't reach
+            // the hub" rather than "not running".
+            let retry_at = Instant::now() + backoff;
+            loop {
+                self.publish_offline(&err);
+                let left = retry_at.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                tokio::select! {
+                    () = &mut shutdown => return,
+                    () = tokio::time::sleep(left.min(OFFLINE_HEARTBEAT)) => {}
+                }
             }
             backoff = (backoff * 2).min(RETRY_MAX);
         }
@@ -166,6 +185,26 @@ impl Edge {
             if let Some(item) = self.next_pending()? {
                 self.seep_item(blobs, item).await?;
             }
+        }
+    }
+
+    /// Records that the hub can't be reached right now.
+    fn publish_offline(&self, err: &anyhow::Error) {
+        let stats = LinkStats {
+            state: "offline".to_owned(),
+            rate_bps: 0,
+            ceiling_bps: 0,
+            throughput_bps: 0,
+            rtt_ms: None,
+            base_rtt_ms: None,
+            updated_at: crate::governor::unix_now(),
+            error: Some(format!("{err:#}")),
+        };
+        let saved = serde_json::to_string(&stats)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| set_state(&self.db(), KEY_LINK_STATS, &json));
+        if let Err(e) = saved {
+            tracing::warn!("cannot record link status: {e:#}");
         }
     }
 

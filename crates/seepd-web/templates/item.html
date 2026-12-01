@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} – seepd{% endblock %}
+{% block body %}
+<main class="page item">
+  <a class="back" href="/">Back to everything</a>
+  <h1 class="headline">{{ title }}</h1>
+
+  {% match media %}
+  {% when Media::Video %}
+  <video class="player" src="{{ main_url }}" controls preload="metadata"></video>
+  <p class="hint">Won't play? Some formats only work in certain browsers. Download it and use a video app.</p>
+  {% when Media::Audio %}
+  <audio class="player" src="{{ main_url }}" controls preload="metadata"></audio>
+  {% when Media::Image %}
+  <img class="player" src="{{ main_url }}" alt="{{ title }}">
+  {% when Media::Other %}
+  {% endmatch %}
+
+  <section class="list" aria-labelledby="files-h">
+    <h2 id="files-h">{% if files.len() == 1 %}File{% else %}Files{% endif %}</h2>
+    <ul>
+      {% for f in files %}
+      <li class="row done">
+        <a class="title" href="{{ f.url }}" download>{{ f.name }}</a>
+        <span class="meta">{{ f.size }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+</main>
+{% endblock %}

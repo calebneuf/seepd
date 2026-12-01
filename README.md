@@ -10,10 +10,11 @@ using for real work.
 
 You give seepd a task. It seeps on it. Later, it is just there.
 
-> Status: **M2, early.** A hub can publish files and a paired edge seeps them
-> down: rate-capped, scheduled, yielding to your other traffic, verified, and
-> resumable after crashes. No transcoding, modules, or UI yet. Built on young
-> networking libraries; not for important data. See [docs/design.md](docs/design.md) and [ROADMAP.md](ROADMAP.md).
+> Status: **early (M3 in progress).** A hub can publish files and a paired edge
+> seeps them down: rate-capped, scheduled, yielding to your other traffic,
+> verified, and resumable after crashes, with a web page to watch it from. No
+> transcoding or modules yet. Built on young networking libraries; not for
+> important data. See [docs/design.md](docs/design.md) and [ROADMAP.md](ROADMAP.md).
 
 ## Try it
 
@@ -39,6 +40,12 @@ seepd edge                    # keep running; seeps in the background
 seepd edge status             # rate, RTT, ETA, progress; files land in data/edge/library/
 seepd edge pause 2h           # or no duration; `seepd edge resume` to continue
 ```
+
+While `seepd edge` runs, open **http://<the Pi>:8791** on any phone, laptop, or TV
+browser in the van: what has arrived (with a player), what is still seeping,
+the current rate and ETA, and pause buttons. It needs no internet. It has no
+login yet; set `[edge.ui] listen = "127.0.0.1:8791"` on networks you don't
+trust.
 
 seepd backs off on its own when your other traffic makes the link's latency
 climb (`[edge.adaptive]`), and `[[edge.schedule]]` windows can open it up

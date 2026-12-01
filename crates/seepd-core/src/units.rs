@@ -203,6 +203,18 @@ macro_rules! string_conversions {
     };
 }
 
+/// Short, approximate duration for people: `3725` → `"1h 2m"`, `45` → `"45s"`.
+#[must_use]
+pub fn human_secs(secs: u64) -> String {
+    let (d, h, m, s) = (secs / 86_400, secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    match (d, h, m) {
+        (0, 0, 0) => format!("{s}s"),
+        (0, 0, _) => format!("{m}m {s}s"),
+        (0, _, _) => format!("{h}h {m}m"),
+        _ => format!("{d}d {h}h"),
+    }
+}
+
 string_conversions!(ByteSize);
 string_conversions!(Rate);
 string_conversions!(HumanDuration);

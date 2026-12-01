@@ -22,6 +22,7 @@ fn config(root: &Path, max_rate: Rate) -> Config {
     config.hub.api_listen = "127.0.0.1:0".parse().unwrap();
     config.edge.max_rate = max_rate;
     config.edge.adaptive.enabled = false;
+    config.edge.ui.enabled = false;
     config.edge.adaptive.probe_every = HumanDuration(Duration::from_millis(200));
     config
 }

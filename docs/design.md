@@ -76,7 +76,13 @@ seepd edge pair|status       # pair once; read seep progress
 - **Disk quota + eviction**: pinned items stay; watched/old items are evicted
   LRU when space is needed.
 - **Web UI (LAN only)**: browse, play (native `<video>`/`<audio>`), read,
-  queue new tasks, see seep progress and ETA.
+  see seep progress and ETA, pause, pair. Built in M3: served by `seepd edge`
+  on port 8791, everything embedded in the binary. It only goes through
+  `seepd-edge`'s public functions (the database), never the seeper's
+  internals, so a page bug cannot stall a transfer. It re-fetches a fragment
+  every 3 s and patches the page in place, so taps are never lost to a
+  refresh. No login yet: anyone on the van's network can pause or re-pair.
+  Planned: queue new tasks from the page.
 
 ### 3.3 Link
 
@@ -297,7 +303,7 @@ seep rate), so you can drop the profile or cancel before wasting bandwidth.
 | Language | Rust (stable, 2024 edition) | Low RAM on a Pi, no GC pauses, strong types for a long-running daemon |
 | Async runtime | `tokio` | De facto standard |
 | Link + transfer | `iroh` + `iroh-blobs` | QUIC, NAT traversal, BLAKE3-verified resumable transfer (section 3.3) |
-| Web UI / local API | `axum` + server-rendered templates (`askama`) + htmx | Tiny, fast on a Pi, no JS build step |
+| Web UI / local API | `axum` + server-rendered templates (`askama`) + ~60 lines of plain JS | Works fully offline (no fonts, CDN, or framework), no JS build step |
 | Storage | SQLite via `rusqlite` (bundled) | No server, robust, single file |
 | Hashing | `blake3` | Fast on ARM, content addressing |
 | Transcode | ffmpeg (external process) | Best-in-class; not linked, not bundled |
@@ -326,8 +332,8 @@ crates/
 ```
 
 `seepd-core` must never depend on a module crate. Crates are added when the
-milestone that needs them lands; `seepd-web` and `seepd-modules` do not exist
-yet.
+milestone that needs them lands; `seepd-modules` does not exist yet, and
+`seepd-web` has the edge page only.
 
 ## 8. Setup and operations
 

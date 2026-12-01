@@ -26,7 +26,11 @@ Small, shippable milestones. Each one is useful on its own.
   covers it).
 
 ## M3: Edge UI + first media
-- LAN web UI: library, player, queue, progress
+- ✅ LAN web page (`seepd edge`, port 8791): library, player with seeking,
+  progress, rate and ETA, pause/resume, pairing; works fully offline
+- ✅ Outage detection in ~10 s (reply deadlines + heartbeat while
+  transferring) instead of QUIC's ~30 s idle timeout
+- Login for the page (it is LAN-open today)
 - Transform profiles via ffmpeg
 - Podcast (RSS) module
 - Jellyfin module
