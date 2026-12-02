@@ -1,5 +1,15 @@
 # seepd
 
+> **AI use disclaimer.** I built seepd for my own use: a home server and a
+> van on a slow satellite link. I'm sharing it because I suspect the problem
+> is more common than my setup. This project uses generative AI: much of the
+> code, tests, and documentation was written with AI tools under my
+> direction. Changes run through automated tests and CI and get tried on my
+> own machines, but nothing here has had an independent review or security
+> audit. Treat it as a personal project, not a product: use it at your own
+> risk, keep backups of anything you care about, and expect rough edges.
+> Issues and pull requests are welcome.
+
 **A trickle-sync media and data daemon for slow, metered, or intermittent links.**
 
 seepd lets a well-connected machine (the **hub**) do the heavy lifting, fetching,
@@ -10,13 +20,29 @@ using for real work.
 
 You give seepd a task. It seeps on it. Later, it is just there.
 
-> Status: **early (M3 done).** A hub can publish files and a paired edge
-> seeps them down: rate-capped, scheduled, yielding to your other traffic,
-> verified, and resumable after crashes, with a web page to watch it from.
-> Modules pull from Plex, Jellyfin, TubeArchivist, podcasts, folders, or your
-> own program, and ffmpeg profiles shrink them first. Built on young
-> networking libraries; not for
-> important data. See [docs/design.md](docs/design.md) and [ROADMAP.md](ROADMAP.md).
+> Status: **early (0.0.4, M4 in progress).** A hub publishes and a paired
+> edge seeps it down: rate-capped, scheduled, yielding to your other traffic,
+> verified, and resumable after crashes. The edge's web page is a small media
+> library: shelves, a player that resumes where you left off, and "Get more"
+> to pick things from the hub. Modules pull from Plex, Jellyfin,
+> TubeArchivist, Audiobookshelf, Frigate, podcasts, weather forecasts,
+> offline maps, folders, or your own program, and ffmpeg profiles shrink
+> them first. Built on young networking libraries; not for important data.
+> See [docs/design.md](docs/design.md) and [ROADMAP.md](ROADMAP.md).
+
+## What it looks like
+
+The edge page, served by the van's Pi to any phone, laptop, or TV on its
+Wi-Fi. No internet needed. (Demo content; the covers are placeholders.)
+
+| | |
+|---|---|
+| ![Home: what's seeping in, the rate graph, and what to keep watching](docs/screenshots/home.png) | ![TV shows shelf](docs/screenshots/tv-shows.png) |
+| **Home.** What's arriving, how fast, and when it'll be done. | **Shelves.** Movies, TV shows, socials, audiobooks, and more. |
+| ![A series page with seasons, watched marks, and progress](docs/screenshots/series.png) | ![The player offering to resume](docs/screenshots/player.png) |
+| **Series.** Seasons, watched marks, and where you left off. | **Player.** Picks up where you stopped, on any device. |
+| ![Get more: pick from the hub's sources](docs/screenshots/get-more.png) | ![A weather forecast page](docs/screenshots/weather.png) |
+| **Get more.** Browse the hub's sources and queue things to fetch. | **Weather.** Forecasts for your places, a few kB each. |
 
 ## Try it
 
