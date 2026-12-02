@@ -27,6 +27,26 @@ use tokio::sync::Notify;
 use crate::{edge_dir, get_state, open_db, set_state};
 
 const KEY_CATALOG: &str = "hub_catalog";
+const KEY_LAST_REQUEST: &str = "last_request_id";
+
+/// A request number never used before on this edge. The hub remembers
+/// numbers to spot resends, so they must not repeat, even after the list is
+/// cleared (SQLite reuses row IDs). Starting from the clock also skips any
+/// numbers older versions handed out before the counter existed.
+fn next_request_id(db: &Db) -> Result<i64> {
+    let last: i64 = get_state(db, KEY_LAST_REQUEST)?
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let highest: i64 = db.query_row("SELECT coalesce(max(id), 0) FROM requests", [], |r| {
+        r.get(0)
+    })?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX / 2));
+    let id = last.max(highest).max(now_ms) + 1;
+    set_state(db, KEY_LAST_REQUEST, &id.to_string())?;
+    Ok(id)
+}
 
 /// Hub task states after which nothing more will happen.
 const FINAL_HUB_STATES: &[&str] = &["ready", "failed", "cancelled"];
@@ -228,9 +248,10 @@ pub fn queue(config: &Config, picks: &[NewRequest]) -> Result<Vec<Queued>> {
             out.push(Queued::Already(id));
             continue;
         }
+        let id = next_request_id(&tx)?;
         tx.execute(
-            "INSERT INTO requests (module, entry_id, title, kind, grp, profile, estimate_bytes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO requests (id, module, entry_id, title, kind, grp, profile, estimate_bytes)
+             VALUES (?8, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 pick.module,
                 pick.entry_id,
@@ -238,10 +259,11 @@ pub fn queue(config: &Config, picks: &[NewRequest]) -> Result<Vec<Queued>> {
                 pick.kind,
                 pick.group,
                 pick.profile,
-                pick.estimate_bytes.map(i64::try_from).transpose()?
+                pick.estimate_bytes.map(i64::try_from).transpose()?,
+                id
             ],
         )?;
-        out.push(Queued::Added(tx.last_insert_rowid()));
+        out.push(Queued::Added(id));
     }
     tx.commit()?;
     Ok(out)
@@ -396,10 +418,11 @@ pub fn retry_request(config: &Config, id: i64) -> Result<bool> {
     if changed == 0 {
         return Ok(false);
     }
-    // A new ID, so the hub doesn't answer with the failed task again.
+    // A new number, so the hub doesn't answer with the failed task again.
+    let new_id = next_request_id(&db)?;
     db.execute(
-        "UPDATE requests SET id = (SELECT max(id) + 1 FROM requests) WHERE id = ?1",
-        params![id],
+        "UPDATE requests SET id = ?2 WHERE id = ?1",
+        params![id, new_id],
     )?;
     Ok(true)
 }
@@ -575,4 +598,41 @@ pub(crate) async fn deliver(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pick(id: &str) -> NewRequest {
+        NewRequest {
+            module: "m".into(),
+            entry_id: id.into(),
+            title: id.into(),
+            kind: "video".into(),
+            group: None,
+            profile: None,
+            estimate_bytes: None,
+        }
+    }
+
+    #[test]
+    fn request_numbers_never_repeat_after_clearing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.general.data_dir = tmp.path().to_path_buf();
+        let Queued::Added(first) = queue(&config, &[pick("a")]).unwrap()[0] else {
+            panic!("not added");
+        };
+        // Clear the list completely, as "Remove" and "Clear finished" can.
+        open_db(&edge_dir(&config).unwrap())
+            .unwrap()
+            .execute("DELETE FROM requests", [])
+            .unwrap();
+        let Queued::Added(second) = queue(&config, &[pick("b")]).unwrap()[0] else {
+            panic!("not added");
+        };
+        assert!(second > first, "{second} must not reuse {first}");
+        assert_eq!(requests(&config, 10).unwrap()[0].id, second);
+    }
 }

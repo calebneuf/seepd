@@ -140,13 +140,30 @@ impl Jobs {
             .submits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(ids) = self.hub.edge_request(edge, request)? {
+        if let Some(ids) = self.hub.edge_request(edge, request)?
+            && self.same_request(&ids, spec)?
+        {
             return Ok(ids);
         }
+        // New, or a number the edge reused for something else (edges before
+        // 0.0.5 restarted their numbering after "Clear finished").
         let ids = self.submit(spec)?;
         self.hub.record_edge_request(edge, request, &ids)?;
         tracing::info!(edge = %edge.fmt_short(), module = %spec.module, tasks = ids.len(), "edge queued tasks");
         Ok(ids)
+    }
+
+    /// Whether the tasks `ids` were made for `spec`: same module, same first
+    /// item. A resend matches; a reused request number doesn't.
+    fn same_request(&self, ids: &[i64], spec: &TaskSpec) -> Result<bool> {
+        let Some(first) = ids.first() else {
+            return Ok(false);
+        };
+        Ok(self
+            .hub
+            .tasks_by_id(std::slice::from_ref(first))?
+            .first()
+            .is_some_and(|t| t.module == spec.module && t.args.first() == spec.args.first()))
     }
 
     /// Checks `spec` and queues one task per item ID in `spec.args`.

@@ -380,6 +380,38 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn resent_requests_answer_once_reused_numbers_queue_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let watch = dir.path().join("watch");
+        std::fs::create_dir(&watch).unwrap();
+        for name in ["a.mp4", "b.mp4"] {
+            std::fs::write(watch.join(name), b"x").unwrap();
+            settle(&watch.join(name));
+        }
+        let hub = RunningHub::start(&folder_config(&dir.path().join("data"), &watch))
+            .await
+            .unwrap();
+        let edge = hub.state.node_id();
+        let spec = |item: &str| seepd_core::TaskSpec {
+            module: "watch".into(),
+            args: vec![item.to_owned()],
+            profile: None,
+            priority: Default::default(),
+            budget: None,
+        };
+        let first = hub.jobs.submit_once(edge, 1, &spec("a.mp4")).unwrap();
+        let resent = hub.jobs.submit_once(edge, 1, &spec("a.mp4")).unwrap();
+        assert_eq!(first, resent, "a resend is answered, not queued twice");
+        let reused = hub.jobs.submit_once(edge, 1, &spec("b.mp4")).unwrap();
+        assert_ne!(first, reused, "same number, different item: a new task");
+        assert_eq!(
+            hub.jobs.submit_once(edge, 1, &spec("b.mp4")).unwrap(),
+            reused
+        );
+        hub.shutdown().await.unwrap();
+    }
+
     /// Needs ffmpeg on PATH; skipped otherwise.
     #[tokio::test]
     async fn joins_parts_into_one_file() {

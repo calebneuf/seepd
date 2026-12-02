@@ -440,7 +440,8 @@ impl Hub {
     pub fn record_edge_request(&self, edge: EndpointId, request: i64, ids: &[i64]) -> Result<()> {
         lock(&self.db).execute(
             "INSERT INTO edge_requests (node_id, request_id, task_ids) VALUES (?1, ?2, ?3)
-             ON CONFLICT (node_id, request_id) DO NOTHING",
+             ON CONFLICT (node_id, request_id) DO UPDATE SET task_ids = excluded.task_ids,
+               created_at = unixepoch()",
             params![edge.to_string(), request, serde_json::to_string(ids)?],
         )?;
         Ok(())
