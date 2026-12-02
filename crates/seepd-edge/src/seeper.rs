@@ -41,6 +41,19 @@ const RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 const UNPAIRED_RECHECK: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 const OFFLINE_HEARTBEAT: Duration = Duration::from_secs(5);
+/// How often queued requests are checked for when nobody wakes the seeper.
+const DELIVER_EVERY: Duration = Duration::from_secs(5);
+/// How often the hub is asked how requested tasks are doing.
+const TASK_POLL_EVERY: Duration = Duration::from_secs(10);
+
+/// Clears the page's view of the connection when a session ends.
+struct LinkGuard<'a>(&'a crate::HubLink);
+
+impl Drop for LinkGuard<'_> {
+    fn drop(&mut self) {
+        self.0.set(None);
+    }
+}
 
 struct PendingItem {
     id: i64,
@@ -140,10 +153,29 @@ impl Edge {
             .context("opening blob connection")?;
         tracing::info!("connected to hub");
         *backoff = RETRY_MIN;
+        self.link.set(Some(control.clone()));
+        let _link = LinkGuard(&self.link);
 
         tokio::select! {
             result = self.govern(governor, &control) => result,
             result = self.follow_feed(&control, &blobs) => result,
+            result = self.deliver_requests(&control) => result,
+        }
+    }
+
+    /// Delivers requests picked on the page and tracks their tasks, forever.
+    async fn deliver_requests(&self, control: &Connection) -> Result<Infallible> {
+        let mut last_poll: Option<Instant> = None;
+        loop {
+            let poll = last_poll.is_none_or(|t| t.elapsed() >= TASK_POLL_EVERY);
+            crate::requests::deliver(self, control, poll).await?;
+            if poll {
+                last_poll = Some(Instant::now());
+            }
+            tokio::select! {
+                () = self.link.woken() => {}
+                () = tokio::time::sleep(DELIVER_EVERY) => {}
+            }
         }
     }
 
@@ -229,9 +261,9 @@ impl Edge {
         let tx = db.transaction()?;
         for m in manifests {
             tx.execute(
-                "INSERT INTO items (hub_item_id, title, kind) VALUES (?1, ?2, ?3)
+                "INSERT INTO items (hub_item_id, title, kind, metadata) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (hub_item_id) DO NOTHING",
-                params![m.item_id, m.title, m.kind],
+                params![m.item_id, m.title, m.kind, serde_json::to_string(&m.meta)?],
             )?;
             let item_id: i64 = tx.query_row(
                 "SELECT id FROM items WHERE hub_item_id = ?1",

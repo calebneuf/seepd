@@ -1,36 +1,25 @@
 {% extends "base.html" %}
 {% block body %}
-<main id="live" class="page" aria-live="polite">
+<main id="live" class="page" data-live="/live" aria-live="polite">
 {% include "live.html" %}
 </main>
-<section class="page security">
-  {% if locked %}
-  <details>
-    <summary>Page password</summary>
-    <form class="pair" method="post" action="/password">
-      <label for="new-password">New password (logs out every device)</label>
-      <div class="pair-row">
-        <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="{{ min_len }}" required>
-        <input name="confirm" type="password" autocomplete="new-password" minlength="{{ min_len }}" placeholder="again" aria-label="New password again" required>
-        <button type="submit">Change</button>
-      </div>
-    </form>
-  </details>
-  <form method="post" action="/logout">
-    <button type="submit">Log out</button>
-  </form>
-  {% else %}
-  <details>
-    <summary>Anyone on this network can use this page. Set a password</summary>
-    <form class="pair" method="post" action="/password">
-      <label for="new-password">Password, at least {{ min_len }} characters</label>
-      <div class="pair-row">
-        <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="{{ min_len }}" required>
-        <input name="confirm" type="password" autocomplete="new-password" minlength="{{ min_len }}" placeholder="again" aria-label="Password again" required>
-        <button type="submit" class="act">Set</button>
-      </div>
-    </form>
-  </details>
-  {% endif %}
+{% if !resume.is_empty() %}
+<section class="page band" aria-labelledby="resume-h">
+  <h2 id="resume-h" class="section-h">Continue watching</h2>
+  <ul class="rail">{% for c in resume %}{% include "card.html" %}{% endfor %}</ul>
 </section>
+{% endif %}
+{% if !recent.is_empty() %}
+<section class="page band" aria-labelledby="recent-h">
+  <h2 id="recent-h" class="section-h">Recently arrived</h2>
+  <ul class="rail">{% for c in recent %}{% include "card.html" %}{% endfor %}</ul>
+</section>
+{% else if v.paired %}
+<section class="page band">
+  <p class="empty">Nothing has arrived yet. <a class="go" href="/get">Pick something for the hub to fetch</a></p>
+</section>
+{% endif %}
+{% if !locked %}
+<p class="page open-note">Anyone on this network can use this page. <a href="/settings">Set a password</a></p>
+{% endif %}
 {% endblock %}

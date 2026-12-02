@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use seepd_core::{Manifest, Rate};
+use seepd_core::api::{Catalog, Entry, TaskInfo};
+use seepd_core::{Manifest, Rate, TaskSpec};
 use serde::{Deserialize, Serialize};
 
 /// Largest message either side will read.
@@ -45,6 +46,34 @@ pub enum Request {
         /// Long-poll time, capped at [`MAX_FEED_WAIT_SECS`].
         wait_secs: u32,
     },
+    /// What the hub can fetch: modules and profiles. Answered with `Catalog`.
+    Catalog,
+    /// List what a module offers, like `seepd hub browse`. Answered with
+    /// `Entries`.
+    Browse {
+        /// Module name.
+        module: String,
+        /// Search text or folder ID; `None` for the module's default list.
+        #[serde(default)]
+        query: Option<String>,
+        /// Most entries to return.
+        limit: u32,
+    },
+    /// Queue a task on the hub. Answered with `Submitted`. Sending the same
+    /// `request` again (say, after a lost reply) returns the first answer
+    /// instead of queueing twice.
+    Submit {
+        /// The edge's own ID for this request, unique per edge.
+        request: i64,
+        /// What to fetch.
+        spec: TaskSpec,
+    },
+    /// Current state of tasks by ID. Answered with `Tasks`; unknown IDs are
+    /// left out.
+    Tasks {
+        /// Task IDs.
+        ids: Vec<i64>,
+    },
 }
 
 /// Hub → edge.
@@ -57,6 +86,26 @@ pub enum Response {
     Feed {
         /// The entries.
         manifests: Vec<Manifest>,
+    },
+    /// Reply to `Catalog`.
+    Catalog {
+        /// Modules and profiles.
+        catalog: Catalog,
+    },
+    /// Reply to `Browse`.
+    Entries {
+        /// What the module listed.
+        entries: Vec<Entry>,
+    },
+    /// Reply to `Submit`: one task per item ID in the spec.
+    Submitted {
+        /// The hub's task IDs.
+        task_ids: Vec<i64>,
+    },
+    /// Reply to `Tasks`.
+    Tasks {
+        /// The tasks found.
+        tasks: Vec<TaskInfo>,
     },
     /// The request failed.
     Error {
@@ -86,13 +135,23 @@ impl Response {
 /// link otherwise goes unnoticed until QUIC's idle timeout.
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Extra time for `Browse`: service modules may page through a slow server.
+pub const BROWSE_TIMEOUT: Duration = Duration::from_secs(110);
+
 /// Sends one request on a new stream and waits for its response, giving up
 /// after [`REPLY_TIMEOUT`] (plus the long-poll wait for feed requests).
 pub async fn call(conn: &Connection, request: &Request) -> Result<Response> {
+    call_raw(conn, request).await?.into_result()
+}
+
+/// Like [`call`], but a refusal comes back as `Ok(Response::Error)`, so the
+/// caller can tell "the hub said no" from "the link is down".
+pub async fn call_raw(conn: &Connection, request: &Request) -> Result<Response> {
     let wait = match request {
         Request::Feed { wait_secs, .. } => {
             Duration::from_secs(u64::from((*wait_secs).min(MAX_FEED_WAIT_SECS)))
         }
+        Request::Browse { .. } => BROWSE_TIMEOUT,
         _ => Duration::ZERO,
     };
     let limit = REPLY_TIMEOUT + wait;
@@ -104,8 +163,7 @@ pub async fn call(conn: &Connection, request: &Request) -> Result<Response> {
 async fn exchange(conn: &Connection, request: &Request) -> Result<Response> {
     let (mut send, mut recv) = conn.open_bi().await.context("opening control stream")?;
     write_json(&mut send, request).await?;
-    let response: Response = read_json(&mut recv).await?;
-    response.into_result()
+    read_json(&mut recv).await
 }
 
 /// Reads a request (hub side).
@@ -145,6 +203,26 @@ mod tests {
         let json = serde_json::to_string(&req).unwrap();
         assert_eq!(json, r#"{"type":"set_rate","rate":"350kbps"}"#);
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+    }
+
+    #[test]
+    fn new_requests_round_trip() {
+        let req = Request::Browse {
+            module: "plex".into(),
+            query: None,
+            limit: 30,
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"browse","module":"plex","query":null,"limit":30}"#
+        );
+        // An edge may leave the query out entirely.
+        let short: Request =
+            serde_json::from_str(r#"{"type":"browse","module":"plex","limit":5}"#).unwrap();
+        assert!(matches!(short, Request::Browse { query: None, .. }));
+        let catalog = serde_json::to_string(&Request::Catalog).unwrap();
+        assert_eq!(catalog, r#"{"type":"catalog"}"#);
     }
 
     #[test]

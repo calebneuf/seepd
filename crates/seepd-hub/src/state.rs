@@ -12,10 +12,38 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use iroh_blobs::store::fs::FsStore;
 use seepd_core::api::TaskInfo;
-use seepd_core::{BlobRef, ByteSize, Manifest, Rate};
-use seepd_db::rusqlite::{Connection, params};
+use seepd_core::{BlobRef, ByteSize, ItemMeta, Manifest, Rate};
+use seepd_db::rusqlite::{Connection, OptionalExtension, Row, params};
 use seepd_link::{Endpoint, EndpointId, PairTicket, TokenBucket};
 use tokio::sync::Notify;
+
+/// One item to publish; see [`Hub::publish`].
+#[derive(Debug, Clone)]
+pub struct Publish<'a> {
+    /// The finished file.
+    pub path: &'a Path,
+    /// Item title.
+    pub title: &'a str,
+    /// Item kind; guessed from the file name if `None`.
+    pub kind: Option<&'a str>,
+    /// Shelving metadata.
+    pub meta: ItemMeta,
+    /// A small cover image to send along, if any.
+    pub cover: Option<&'a Path>,
+}
+
+fn task_info(r: &Row<'_>) -> seepd_db::rusqlite::Result<TaskInfo> {
+    let args: String = r.get(2)?;
+    Ok(TaskInfo {
+        id: r.get(0)?,
+        module: r.get(1)?,
+        args: serde_json::from_str(&args).unwrap_or_default(),
+        profile: r.get(3)?,
+        state: r.get(4)?,
+        error: r.get(5)?,
+        updated_at: r.get(6)?,
+    })
+}
 
 /// How long a pairing ticket stays valid.
 pub const PAIR_TICKET_TTL: Duration = Duration::from_secs(10 * 60);
@@ -234,18 +262,7 @@ impl Hub {
             "SELECT id, module, args, profile, state, error, updated_at
              FROM tasks ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit], |r| {
-            let args: String = r.get(2)?;
-            Ok(TaskInfo {
-                id: r.get(0)?,
-                module: r.get(1)?,
-                args: serde_json::from_str(&args).unwrap_or_default(),
-                profile: r.get(3)?,
-                state: r.get(4)?,
-                error: r.get(5)?,
-                updated_at: r.get(6)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![limit], task_info)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -260,12 +277,43 @@ impl Hub {
         title: &str,
         kind: Option<&str>,
     ) -> Result<i64> {
+        self.publish(
+            task_id,
+            Publish {
+                path,
+                title,
+                kind,
+                meta: ItemMeta::default(),
+                cover: None,
+            },
+        )
+        .await
+    }
+
+    /// Like [`Self::publish_file`], with shelving metadata and an optional
+    /// cover image. Empty metadata is guessed from the title.
+    pub async fn publish(&self, task_id: i64, item: Publish<'_>) -> Result<i64> {
+        let Publish {
+            path,
+            title,
+            kind,
+            mut meta,
+            cover,
+        } = item;
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .context("path has no file name")?;
         let size = tokio::fs::metadata(path).await?.len();
         let kind = kind.unwrap_or_else(|| seepd_core::manifest::kind_of_file_name(&name));
+        if meta.collection.is_none() {
+            let guessed = ItemMeta::guess(title, kind);
+            meta = ItemMeta {
+                summary: meta.summary.take(),
+                duration_secs: meta.duration_secs,
+                ..guessed
+            };
+        }
         let content = self
             .store
             .blobs()
@@ -273,20 +321,36 @@ impl Hub {
             .with_named_tag(format!("task/{task_id}"))
             .await
             .context("importing file into blob store")?;
+        let mut blobs = vec![("file", name.clone(), content.hash.to_hex(), size)];
+        if let Some(cover) = cover {
+            match self.add_cover(task_id, cover).await {
+                Ok(blob) => blobs.push(blob),
+                Err(err) => tracing::warn!(task_id, "cover left out: {err:#}"),
+            }
+        }
 
         let item_id = {
             let mut db = lock(&self.db);
             let tx = db.transaction()?;
             tx.execute(
-                "INSERT INTO items (task_id, title, kind) VALUES (?1, ?2, ?3)",
-                params![task_id, title, kind],
+                "INSERT INTO items (task_id, title, kind, metadata) VALUES (?1, ?2, ?3, ?4)",
+                params![task_id, title, kind, serde_json::to_string(&meta)?],
             )?;
             let item_id = tx.last_insert_rowid();
-            tx.execute(
-                "INSERT INTO item_blobs (item_id, position, role, name, hash, size)
-                 VALUES (?1, 0, 'file', ?2, ?3, ?4)",
-                params![item_id, name, content.hash.to_hex(), i64::try_from(size)?],
-            )?;
+            for (position, (role, name, hash, size)) in blobs.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO item_blobs (item_id, position, role, name, hash, size)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        item_id,
+                        i64::try_from(position)?,
+                        role,
+                        name,
+                        hash,
+                        i64::try_from(*size)?
+                    ],
+                )?;
+            }
             tx.execute("INSERT INTO feed (item_id) VALUES (?1)", params![item_id])?;
             tx.execute(
                 "UPDATE tasks SET state = 'ready', error = NULL, updated_at = unixepoch()
@@ -300,6 +364,65 @@ impl Hub {
         tracing::info!(task_id, item_id, file = %name, size, "published");
         self.feed_changed.notify_waiters();
         Ok(item_id)
+    }
+
+    /// Imports a cover image as its own tagged blob.
+    async fn add_cover(
+        &self,
+        task_id: i64,
+        cover: &Path,
+    ) -> Result<(&'static str, String, String, u64)> {
+        let ext = cover
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .filter(|e| matches!(e.as_str(), "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif"))
+            .context("cover is not a known image type")?;
+        let size = tokio::fs::metadata(cover).await?.len();
+        let content = self
+            .store
+            .blobs()
+            .add_path(cover)
+            .with_named_tag(format!("task/{task_id}/cover"))
+            .await
+            .context("importing cover into blob store")?;
+        Ok(("cover", format!("cover.{ext}"), content.hash.to_hex(), size))
+    }
+
+    /// Tasks by ID, in the order asked; unknown IDs are skipped.
+    pub fn tasks_by_id(&self, ids: &[i64]) -> Result<Vec<TaskInfo>> {
+        let db = lock(&self.db);
+        let mut stmt = db.prepare_cached(
+            "SELECT id, module, args, profile, state, error, updated_at
+             FROM tasks WHERE id = ?1",
+        )?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let task = stmt.query_row(params![id], task_info).optional()?;
+            out.extend(task);
+        }
+        Ok(out)
+    }
+
+    /// The tasks an earlier `Submit` with this edge's `request` ID created.
+    pub fn edge_request(&self, edge: EndpointId, request: i64) -> Result<Option<Vec<i64>>> {
+        let json: Option<String> = lock(&self.db)
+            .query_row(
+                "SELECT task_ids FROM edge_requests WHERE node_id = ?1 AND request_id = ?2",
+                params![edge.to_string(), request],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(json.map(|j| serde_json::from_str(&j)).transpose()?)
+    }
+
+    /// Remembers what a `Submit` created, so a resend gets the same answer.
+    pub fn record_edge_request(&self, edge: EndpointId, request: i64, ids: &[i64]) -> Result<()> {
+        lock(&self.db).execute(
+            "INSERT INTO edge_requests (node_id, request_id, task_ids) VALUES (?1, ?2, ?3)
+             ON CONFLICT (node_id, request_id) DO NOTHING",
+            params![edge.to_string(), request, serde_json::to_string(ids)?],
+        )?;
+        Ok(())
     }
 
     /// Returns up to `limit` feed entries after `after`, waiting up to `wait`
@@ -321,7 +444,7 @@ impl Hub {
     fn feed_now(&self, after: i64, limit: u32) -> Result<Vec<Manifest>> {
         let db = lock(&self.db);
         let mut items = db.prepare_cached(
-            "SELECT f.cursor, i.id, i.title, i.kind
+            "SELECT f.cursor, i.id, i.title, i.kind, i.metadata
              FROM feed f JOIN items i ON i.id = f.item_id
              WHERE f.cursor > ?1 ORDER BY f.cursor LIMIT ?2",
         )?;
@@ -329,11 +452,11 @@ impl Hub {
             "SELECT role, name, hash, size FROM item_blobs WHERE item_id = ?1 ORDER BY position",
         )?;
         let rows = items.query_map(params![after, limit], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (cursor, item_id, title, kind): (i64, i64, String, String) = row?;
+            let (cursor, item_id, title, kind, meta): (i64, i64, String, String, String) = row?;
             let blobs = blobs
                 .query_map(params![item_id], |r| {
                     Ok(BlobRef {
@@ -350,6 +473,7 @@ impl Hub {
                 title,
                 kind,
                 blobs,
+                meta: serde_json::from_str(&meta).unwrap_or_default(),
             });
         }
         Ok(out)

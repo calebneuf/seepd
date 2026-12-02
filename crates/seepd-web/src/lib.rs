@@ -10,6 +10,8 @@
 
 pub mod auth;
 mod edge;
+mod prefs;
+mod shelf;
 mod view;
 
 use std::future::Future;
@@ -18,11 +20,14 @@ use std::net::SocketAddr;
 use anyhow::{Context, Result};
 use seepd_core::Config;
 
-pub use edge::router as edge_router;
+pub use edge::{router as edge_router, router_with_link as edge_router_with_link};
+pub use seepd_edge::HubLink;
 
-/// Serves the edge page until `shutdown` completes.
+/// Serves the edge page until `shutdown` completes. `link` is the running
+/// seeper's connection to the hub, used to browse what it offers.
 pub async fn serve_edge(
     config: Config,
+    link: HubLink,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<()> {
     let listen = config.edge.ui.listen;
@@ -31,7 +36,7 @@ pub async fn serve_edge(
         .with_context(|| format!("binding the edge page on {listen}"))?;
     let addr: SocketAddr = listener.local_addr()?;
     tracing::info!(url = %page_url(addr), "edge page ready");
-    axum::serve(listener, edge::router(config))
+    axum::serve(listener, edge::router_with_link(config, link))
         .with_graceful_shutdown(shutdown)
         .await
         .context("serving the edge page")

@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Settings – seepd{% endblock %}
+{% block body %}
+<main class="page">
+  <h1 class="headline">Settings</h1>
+  {% if saved %}<p class="flash" role="status">Saved.</p>{% endif %}
+  {% if let Some(message) = error %}<p class="error" role="alert">{{ message }}</p>{% endif %}
+
+  <form class="settings" method="post" action="/settings">
+    <fieldset>
+      <legend class="section-h">Playback</legend>
+      <p class="field-label" id="resume-l">When you open something you started before</p>
+      <div class="choices" role="radiogroup" aria-labelledby="resume-l">
+        <label><input type="radio" name="resume" value="ask"{% if prefs.resume.as_str() == "ask" %} checked{% endif %}> Ask: resume or start over</label>
+        <label><input type="radio" name="resume" value="always"{% if prefs.resume.as_str() == "always" %} checked{% endif %}> Resume where I left off</label>
+        <label><input type="radio" name="resume" value="never"{% if prefs.resume.as_str() == "never" %} checked{% endif %}> Always start from the beginning</label>
+      </div>
+      <label class="check"><input type="checkbox" name="autoplay_next" value="1"{% if prefs.autoplay_next %} checked{% endif %}> Play the next episode automatically</label>
+      <div class="fields">
+        <label>Countdown before the next one<span class="unit"><input type="number" name="countdown" min="0" max="60" value="{{ prefs.countdown_secs }}"> s</span></label>
+        <label>Speed
+          <select name="speed">{% for o in speed_options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.value }}×</option>{% endfor %}</select>
+        </label>
+        <label>Skip back<span class="unit"><input type="number" name="skip_back" min="5" max="120" value="{{ prefs.skip_back }}"> s</span></label>
+        <label>Skip forward<span class="unit"><input type="number" name="skip_forward" min="5" max="300" value="{{ prefs.skip_forward }}"> s</span></label>
+      </div>
+      <p class="hint">Shared by every device on this edge. Keys while watching: space or K to pause, J and L to skip, arrow keys for 5 s, F for full screen, M to mute.</p>
+      <button type="submit" class="act">Save</button>
+    </fieldset>
+  </form>
+
+  <section class="settings">
+    <h2 class="section-h">Hub</h2>
+    {% if let Some(id) = hub %}
+    <p class="detail">Paired with <code class="id">{{ id }}</code>.</p>
+    {% else %}
+    <p class="detail">Not paired yet. Paste a pairing code on the <a href="/">home page</a>.</p>
+    {% endif %}
+  </section>
+
+  <section class="settings">
+    <h2 class="section-h">Page password</h2>
+    {% if locked %}
+    <form class="pair" method="post" action="/password">
+      <label for="new-password">New password (logs out every device)</label>
+      <div class="pair-row">
+        <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="{{ min_len }}" required>
+        <input name="confirm" type="password" autocomplete="new-password" minlength="{{ min_len }}" placeholder="again" aria-label="New password again" required>
+        <button type="submit">Change</button>
+      </div>
+    </form>
+    <form class="controls" method="post" action="/logout"><button type="submit">Log out</button></form>
+    {% else %}
+    <p class="detail">Anyone on this network can use this page.</p>
+    <form class="pair" method="post" action="/password">
+      <label for="new-password">Password, at least {{ min_len }} characters</label>
+      <div class="pair-row">
+        <input id="new-password" name="password" type="password" autocomplete="new-password" minlength="{{ min_len }}" required>
+        <input name="confirm" type="password" autocomplete="new-password" minlength="{{ min_len }}" placeholder="again" aria-label="Password again" required>
+        <button type="submit" class="act">Set</button>
+      </div>
+    </form>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}

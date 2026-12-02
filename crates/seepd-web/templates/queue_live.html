@@ -1,0 +1,39 @@
+<h1 class="headline">Queue</h1>
+{% if rows.is_empty() %}
+<p class="detail">Nothing asked of the hub yet. <a class="go" href="/get">Get more</a></p>
+{% else %}
+<section class="list" aria-labelledby="asked-h">
+  <h2 id="asked-h">Asked of the hub</h2>
+  <ul>
+    {% for r in rows %}
+    <li class="req" data-tone="{{ r.tone }}">
+      <span class="title">{{ r.title }}</span>
+      <span class="req-status">{{ r.status }}</span>
+      <span class="meta">{{ r.source }}{% if !r.estimate.is_empty() %} · {{ r.estimate }}{% endif %}</span>
+      {% if let Some(e) = r.error %}<span class="req-error">{{ e }}</span>{% endif %}
+      <span class="req-actions">
+        {% if r.can_retry %}<form method="post" action="/queue/{{ r.id }}/retry"><button type="submit">Try again</button></form>{% endif %}
+        {% if r.can_forget %}<form method="post" action="/queue/{{ r.id }}/forget"><button type="submit">Remove</button></form>{% endif %}
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+  <form class="tidy" method="post" action="/queue/tidy"><button type="submit">Clear finished</button></form>
+</section>
+{% endif %}
+
+{% if !v.incoming.is_empty() %}
+<section class="list" aria-labelledby="incoming-h">
+  <h2 id="incoming-h">Seeping in</h2>
+  <ul>
+    {% for row in v.incoming %}
+    <li class="row incoming" data-state="{{ row.state }}">
+      <span class="title">{{ row.title }}</span>
+      <span class="meta">{{ row.meta }}</span>
+      <span class="fill" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ row.percent }}" aria-label="{{ row.title }}, {{ row.percent }}% here"><span style="width: {{ row.percent }}%"></span></span>
+      <span class="state">{% if row.state == "arriving" %}{{ row.percent }}%{% else %}waiting{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}

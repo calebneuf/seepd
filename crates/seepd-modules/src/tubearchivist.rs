@@ -13,6 +13,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use reqwest::{Client, RequestBuilder};
+use seepd_core::ItemMeta;
 use seepd_core::api::Entry;
 use seepd_core::module::TubeArchivistModule;
 use serde_json::Value;
@@ -57,6 +58,7 @@ impl TubeArchivist {
                         group: None,
                         size: None,
                         date: None,
+                        duration_secs: None,
                     })
                 })
                 .collect());
@@ -98,11 +100,26 @@ impl TubeArchivist {
         let ext = media.rsplit_once('.').map_or("mp4", |(_, e)| e);
         let fallback = format!("{}.{ext}", entry.title);
         let path = http::download(self.get(&media), dir, &fallback).await?;
+        let cover = match http::str_of(video, "vid_thumb_url") {
+            Some(url) => http::cover(self.get(&url), dir).await,
+            None => None,
+        };
+        let meta = ItemMeta {
+            collection: Some("youtube".into()),
+            series: entry.group.clone(),
+            name: Some(entry.title.clone()),
+            date: entry.date.as_deref().map(|d| d.chars().take(10).collect()),
+            duration_secs: entry.duration_secs,
+            ..ItemMeta::default()
+        }
+        .with_summary(http::str_of(video, "description").as_deref());
         Ok(Fetched {
             path,
             title: entry.title,
             kind: Some("video".into()),
             owned: true,
+            meta,
+            cover,
         })
     }
 }
@@ -118,6 +135,10 @@ fn to_entry(v: &Value) -> Option<Entry> {
             .map(str::to_owned),
         size: v.get("media_size").and_then(Value::as_u64),
         date: http::str_of(v, "published"),
+        duration_secs: v.pointer("/player/duration").and_then(|d| {
+            d.as_u64()
+                .or_else(|| d.as_f64().map(|f| f.max(0.0).round() as u64))
+        }),
     })
 }
 
@@ -140,7 +161,7 @@ mod tests {
     fn video(n: u32) -> Value {
         json!({"youtube_id": format!("vid{n}"), "title": format!("Clip {n}"),
                "channel": {"channel_name": if n.is_multiple_of(2) { "Even Ch" } else { "Odd Ch" }},
-               "published": "2026-11-01", "media_url": format!("/media/ch/vid{n}.mp4")})
+               "published": "2026-11-01", "player": {"duration": 90}, "media_url": format!("/media/ch/vid{n}.mp4")})
     }
 
     async fn videos(h: HeaderMap, Query(q): Query<Vec<(String, u32)>>) -> impl IntoResponse {
@@ -197,5 +218,8 @@ mod tests {
         assert_eq!(got.title, "Clip 4");
         assert_eq!(got.path.file_name().unwrap(), "vid4.mp4");
         assert_eq!(std::fs::read(&got.path).unwrap(), b"fake video bytes");
+        assert_eq!(got.meta.collection.as_deref(), Some("youtube"));
+        assert_eq!(got.meta.series.as_deref(), Some("Even Ch"));
+        assert_eq!(got.meta.duration_secs, Some(90));
     }
 }

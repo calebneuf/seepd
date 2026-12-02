@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} – seepd{% endblock %}
+{% block body %}
+<main class="page">
+  <a class="back" href="/get">← Get more</a>
+  <h1 class="headline">{{ heading }}</h1>
+  <div class="chips">{% for s in starts %}<a href="{{ s.href }}">{{ s.label }}</a>{% endfor %}</div>
+  <form class="search" action="{{ module_href }}" method="get">
+    <input type="search" name="q" value="{{ query }}" placeholder="Search {{ module }}" aria-label="Search {{ module }}">
+    <button type="submit">Search</button>
+  </form>
+  {% if let Some(f) = flash %}<p class="flash" role="status">{{ f }} <a href="/queue">See the queue</a></p>{% endif %}
+  {% if let Some(n) = note %}<p class="note">{{ n }}</p>{% endif %}
+
+  {% if rows.is_empty() %}
+  <p class="empty">Nothing found.</p>
+  {% else %}
+  <form method="post" action="/queue" class="picker" id="picker" data-rate="{{ rate_bps }}">
+    <input type="hidden" name="module" value="{{ module }}">
+    <input type="hidden" name="q" value="{{ query }}">
+    <input type="hidden" name="title" value="{{ folder_title }}">
+    <div class="picker-bar">
+      <label class="quality">Quality
+        <select name="profile" data-profile>
+          {% for p in profiles %}<option value="{{ p.value }}" data-kbps="{{ p.kbps }}"{% if p.selected %} selected{% endif %}>{{ p.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="all"><input type="checkbox" data-all> All</label>
+      <span class="picker-sum" data-sum aria-live="polite"></span>
+      <button type="submit" class="act" data-submit>Queue selected</button>
+    </div>
+    <ul class="results">
+      {% for r in rows %}
+      {% if r.is_folder %}
+      <li class="result folder">
+        <a href="{{ r.folder_href }}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h7l2 2h9v11H3z"/></svg>
+          <span class="r-title">{{ r.title }}</span>
+          {% if !r.group.is_empty() %}<span class="r-meta">{{ r.group }}</span>{% endif %}
+        </a>
+      </li>
+      {% else %}
+      <li class="result{% if r.requested.is_some() %} taken{% endif %}">
+        <label>
+          <input type="checkbox" name="pick" value="{{ r.id }}" data-size="{{ r.size }}" data-duration="{{ r.duration }}"{% if r.requested.is_some() %} disabled{% endif %}>
+          <span class="r-title">{{ r.title }}</span>
+          <span class="r-meta">{% if !r.group.is_empty() %}{{ r.group }}{% if !r.facts.is_empty() %} · {% endif %}{% endif %}{{ r.facts }}</span>
+          {% if let Some(w) = r.requested %}<span class="r-tag">{{ w }}</span>{% else %}<span class="r-est" data-est>{{ r.estimate }}</span>{% endif %}
+        </label>
+      </li>
+      {% endif %}
+      {% endfor %}
+    </ul>
+  </form>
+  {% endif %}
+</main>
+{% endblock %}

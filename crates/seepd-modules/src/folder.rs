@@ -54,6 +54,8 @@ impl Folder {
             path,
             kind: None,
             owned: false,
+            meta: seepd_core::ItemMeta::default(),
+            cover: None,
         })
     }
 }
@@ -112,6 +114,7 @@ fn scan(root: &Path, query: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
                     group,
                     size: Some(meta.len()),
                     date: None,
+                    duration_secs: None,
                     id,
                 },
             ));

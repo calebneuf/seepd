@@ -1,7 +1,15 @@
-{% extends "base.html" %}
-{% block title %}Log in – seepd{% endblock %}
-{% block body %}
-<main class="page">
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Log in – seepd</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main class="page solo">
+  <p class="mark">seepd</p>
   <h1 class="headline">This edge is locked.</h1>
   {% if let Some(message) = error %}<p class="error" role="alert">{{ message }}</p>{% endif %}
   <form class="pair" method="post" action="/login">
@@ -13,4 +21,5 @@
   </form>
   <p class="hint">Forgot it? On the edge machine, run <code>seepd edge password</code> to set a new one.</p>
 </main>
-{% endblock %}
+</body>
+</html>

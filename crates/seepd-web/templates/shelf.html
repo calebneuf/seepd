@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}{{ shelf.label }} – seepd{% endblock %}
+{% block body %}
+<main class="page wide">
+  <h1 class="headline">{{ shelf.label }}</h1>
+  {% if cards.is_empty() %}
+  <p class="empty">Nothing on this shelf yet. <a class="go" href="/get">Get more</a></p>
+  {% else %}
+  <ul class="grid" data-shape="{{ shelf.shape }}">{% for c in cards %}{% include "card.html" %}{% endfor %}</ul>
+  {% endif %}
+</main>
+{% endblock %}

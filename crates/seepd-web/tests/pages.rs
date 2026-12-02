@@ -110,6 +110,8 @@ async fn open_page_offers_a_password_and_sets_one() {
     let (status, body) = get(&cfg, "/").await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains("Set a password"));
+    let (_, settings) = get(&cfg, "/settings").await;
+    assert!(settings.contains(r#"action="/password""#));
     assert_eq!(
         get(&cfg, "/login").await.0,
         StatusCode::SEE_OTHER,
@@ -127,7 +129,7 @@ async fn open_page_offers_a_password_and_sets_one() {
     let cookie = cookie_of(&headers);
     let (status, _, body) = send(
         &cfg,
-        Request::get("/")
+        Request::get("/settings")
             .header("cookie", &cookie)
             .body(Body::empty())
             .unwrap(),
@@ -218,4 +220,106 @@ async fn locked_page_requires_login() {
             .unwrap()
             .contains("Max-Age=0")
     );
+}
+
+#[tokio::test]
+async fn new_pages_render_without_a_hub() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = config(tmp.path());
+
+    let (status, body) = get(&cfg, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains(r#"href="/get""#), "sidebar links to Get more");
+    assert!(body.contains("No hub paired"));
+
+    let (status, body) = get(&cfg, "/get").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Pair with a hub first"), "{body}");
+
+    let (status, body) = get(&cfg, "/get/plex?q=demo").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Not connected to the hub"), "{body}");
+
+    // Picks queue up even with no hub; the queue page shows them.
+    seepd_edge::queue(
+        &cfg,
+        &[seepd_edge::NewRequest {
+            module: "plex".into(),
+            entry_id: "42".into(),
+            title: "A <b>Film</b>".into(),
+            kind: "video".into(),
+            group: None,
+            profile: Some("video-480p".into()),
+            estimate_bytes: Some(120_000_000),
+        }],
+    )
+    .unwrap();
+    let (status, body) = get(&cfg, "/queue").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.contains("A &#60;b&#62;Film&#60;/b&#62;") || body.contains("A &lt;b&gt;Film"),
+        "titles are escaped: {body}"
+    );
+    assert!(body.contains("Waits for the link to the hub"));
+    assert!(
+        body.contains(r#"<span class="count lit">1</span>"#),
+        "sidebar counts open requests"
+    );
+    let (status, frag) = get(&cfg, "/queue/live").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!frag.contains("<aside"), "fragment has no sidebar");
+
+    let id = seepd_edge::requests(&cfg, 10).unwrap()[0].id;
+    let (status, _, _) = send(
+        &cfg,
+        form(&format!("/queue/{id}/forget"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(seepd_edge::requests(&cfg, 10).unwrap().is_empty());
+
+    for uri in ["/shelf/tv", "/shelf/nope", "/shelf/tv?series=Nope"] {
+        let (status, _) = get(&cfg, uri).await;
+        assert!(
+            status == StatusCode::OK || status == StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+    let (status, _) = get(&cfg, "/shelf/nope").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Progress for something that doesn't exist is ignored, not an error.
+    let (status, _, _) = send(
+        &cfg,
+        form("/api/progress/999")
+            .body(Body::from("position=12.5&duration=100"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, _, _) = send(
+        &cfg,
+        form("/settings")
+            .body(Body::from(
+                "resume=never&countdown=5&speed=1.5&skip_back=15&skip_forward=45",
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let (_, body) = get(&cfg, "/settings?saved=1").await;
+    assert!(body.contains("Saved."));
+    assert!(body.contains(r#"value="never" checked"#));
+    assert!(body.contains(r#"<option value="1.5" selected>"#));
+    assert!(
+        !body.contains(r#"name="autoplay_next" value="1" checked"#),
+        "unticked box saved"
+    );
+
+    let (status, js) = get(&cfg, "/static/player.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(js.contains("/api/progress/"));
 }

@@ -7,11 +7,40 @@
   <title>{% block title %}seepd{% endblock %}</title>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/app.js" defer></script>
+  {% block head %}{% endblock %}
 </head>
 <body>
-  <header class="bar">
+<div class="shell">
+  <aside class="side">
     <a class="mark" href="/">seepd</a>
-  </header>
-  {% block body %}{% endblock %}
+    <nav class="side-nav" aria-label="Library">
+      <a href="/"{% if nav.active == "home" %} aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span>
+      </a>
+      {% for s in nav.shelves %}
+      <a href="{{ s.href }}"{% if s.active %} aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ s.icon }}"/></svg><span>{{ s.label }}</span><span class="count">{{ s.count }}</span>
+      </a>
+      {% endfor %}
+    </nav>
+    <nav class="side-nav side-tools" aria-label="Hub">
+      <a href="/get"{% if nav.active == "get" %} aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg><span>Get more</span>
+      </a>
+      <a href="/queue"{% if nav.active == "queue" %} aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Queue</span>{% if nav.open_requests > 0 %}<span class="count lit">{{ nav.open_requests }}</span>{% endif %}
+      </a>
+      <a href="/settings"{% if nav.active == "settings" %} aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"/></svg><span>Settings</span>
+      </a>
+    </nav>
+    <p class="side-link" data-on="{% if nav.connected %}1{% else %}0{% endif %}">
+      {% if !nav.paired %}No hub paired{% else if nav.connected %}Hub connected{% else %}Hub out of reach{% endif %}
+    </p>
+  </aside>
+  <div class="main">
+    {% block body %}{% endblock %}
+  </div>
+</div>
 </body>
 </html>

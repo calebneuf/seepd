@@ -6,7 +6,9 @@
 //! so they are safe to call from another process while the seeper runs.
 
 mod governor;
+mod library;
 mod names;
+mod requests;
 mod seeper;
 
 use std::future::Future;
@@ -24,10 +26,18 @@ use seepd_link::proto::{self, Request};
 use seepd_link::{CONTROL_ALPN, Endpoint, EndpointAddr, PairTicket};
 use serde::{Deserialize, Serialize};
 
+pub use library::{LibEntry, Playback, library, save_progress, set_watched};
 pub use names::safe_file_name;
+pub use requests::{
+    HubLink, NewRequest, Queued, RequestStatus, cached_browse, cached_catalog, forget_request,
+    forget_settled_requests, queue, requests, retry_request,
+};
 
 /// Database migrations, oldest first. Append only.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_library.sql"),
+];
 
 /// The edge's directory inside the data dir.
 pub const DIR: &str = "edge";
@@ -142,7 +152,17 @@ pub async fn pair(config: &Config, ticket: &PairTicket, name: &str) -> Result<()
 
 /// Runs the seeper until `shutdown` completes.
 pub async fn run(config: &Config, shutdown: impl Future<Output = ()>) -> Result<()> {
-    let edge = Edge::open(config).await?;
+    run_with_link(config, HubLink::new(), shutdown).await
+}
+
+/// Like [`run`], sharing the control connection through `link` so the page
+/// can browse the hub and wake request delivery.
+pub async fn run_with_link(
+    config: &Config,
+    link: HubLink,
+    shutdown: impl Future<Output = ()>,
+) -> Result<()> {
+    let edge = Edge::open(config, link).await?;
     tracing::info!(
         node_id = %edge.endpoint.id(),
         max_rate = %config.edge.max_rate,
@@ -310,11 +330,21 @@ pub struct LibraryItem {
     pub title: String,
     /// `file`, `video`, `audio`, ...
     pub kind: String,
-    /// `(file name, size)` in blob order. Names are already safe for the
-    /// local file system.
-    pub files: Vec<(String, u64)>,
+    /// Files in blob order.
+    pub files: Vec<LibraryFile>,
     /// The item's folder.
     pub dir: PathBuf,
+}
+
+/// One file of a finished item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LibraryFile {
+    /// File name, already safe for the local file system.
+    pub name: String,
+    /// Bytes.
+    pub size: u64,
+    /// `file` for the content, `cover` for its image, ...
+    pub role: String,
 }
 
 /// Looks up a finished item. `None` if it does not exist or is incomplete.
@@ -332,13 +362,14 @@ pub fn library_item(config: &Config, id: i64) -> Result<Option<LibraryItem>> {
         return Ok(None);
     };
     let mut stmt =
-        db.prepare("SELECT name, size FROM item_blobs WHERE item_id = ?1 ORDER BY position")?;
+        db.prepare("SELECT name, size, role FROM item_blobs WHERE item_id = ?1 ORDER BY position")?;
     let files = stmt
         .query_map(params![id], |r| {
-            Ok((
-                safe_file_name(&r.get::<_, String>(0)?),
-                u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
-            ))
+            Ok(LibraryFile {
+                name: safe_file_name(&r.get::<_, String>(0)?),
+                size: u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                role: r.get(2)?,
+            })
         })?
         .collect::<Result<_, _>>()?;
     Ok(Some(LibraryItem {
@@ -361,6 +392,8 @@ pub(crate) struct Edge {
     endpoint: Endpoint,
     config: Config,
     library: PathBuf,
+    /// Shared with the page: the live control connection and a wake-up.
+    link: HubLink,
     /// True while an item is transferring.
     busy: AtomicBool,
     /// Total payload bytes received this run, for throughput.
@@ -376,7 +409,7 @@ impl Edge {
         paused_until(&self.db())
     }
 
-    async fn open(config: &Config) -> Result<Self> {
+    async fn open(config: &Config, link: HubLink) -> Result<Self> {
         let dir = edge_dir(config)?;
         let db = open_db(&dir)?;
         let store = FsStore::load(dir.join("blobs"))
@@ -391,6 +424,7 @@ impl Edge {
             endpoint,
             config: config.clone(),
             library,
+            link,
             busy: AtomicBool::new(false),
             received: AtomicU64::new(0),
         })

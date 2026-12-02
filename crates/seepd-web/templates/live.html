@@ -48,17 +48,3 @@
   </ul>
 </section>
 {% endif %}
-
-{% if !v.library.is_empty() %}
-<section class="list" aria-labelledby="library-h">
-  <h2 id="library-h">Here now</h2>
-  <ul>
-    {% for row in v.library %}
-    <li class="row done">
-      <a class="title" href="/items/{{ row.id }}">{{ row.title }}</a>
-      <span class="meta">{{ row.meta }}</span>
-    </li>
-    {% endfor %}
-  </ul>
-</section>
-{% endif %}

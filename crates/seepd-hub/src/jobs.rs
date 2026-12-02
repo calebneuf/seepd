@@ -8,11 +8,13 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use seepd_core::api::{Catalog, ProfileInfo};
 use seepd_core::{Config, Profile, TaskSpec};
+use seepd_link::EndpointId;
 use seepd_modules::Registry;
 use tokio::sync::Semaphore;
 
-use crate::state::Hub;
+use crate::state::{Hub, Publish};
 
 /// Profile names that mean "send the original as-is", overriding a
 /// module's default profile.
@@ -29,6 +31,8 @@ pub struct Jobs {
     ffmpeg: PathBuf,
     work: PathBuf,
     slots: Semaphore,
+    /// Serializes edge submits so a resend can't race the original.
+    submits: std::sync::Mutex<()>,
 }
 
 impl Jobs {
@@ -54,7 +58,45 @@ impl Jobs {
             ffmpeg: config.hub.ffmpeg.clone(),
             work,
             slots: Semaphore::new(config.hub.max_jobs.max(1)),
+            submits: std::sync::Mutex::new(()),
         })
+    }
+
+    /// Modules and profiles, for edges choosing what to fetch.
+    pub fn catalog(&self) -> Catalog {
+        Catalog {
+            modules: self.modules.infos(),
+            profiles: self
+                .profiles
+                .iter()
+                .map(|(name, p)| ProfileInfo {
+                    name: name.clone(),
+                    kind: p.kind.clone(),
+                    kbps: p.kbps,
+                })
+                .collect(),
+        }
+    }
+
+    /// [`Self::submit`] for an edge's request `request`: the first time it
+    /// queues the tasks; a resend returns the same task IDs.
+    pub fn submit_once(
+        self: &Arc<Self>,
+        edge: EndpointId,
+        request: i64,
+        spec: &TaskSpec,
+    ) -> Result<Vec<i64>> {
+        let _one_at_a_time = self
+            .submits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ids) = self.hub.edge_request(edge, request)? {
+            return Ok(ids);
+        }
+        let ids = self.submit(spec)?;
+        self.hub.record_edge_request(edge, request, &ids)?;
+        tracing::info!(edge = %edge.fmt_short(), module = %spec.module, tasks = ids.len(), "edge queued tasks");
+        Ok(ids)
     }
 
     /// Checks `spec` and queues one task per item ID in `spec.args`.
@@ -140,11 +182,15 @@ impl Jobs {
 
         let Some(profile) = profile else {
             self.hub
-                .publish_file(
+                .publish(
                     task_id,
-                    &fetched.path,
-                    &fetched.title,
-                    fetched.kind.as_deref(),
+                    Publish {
+                        path: &fetched.path,
+                        title: &fetched.title,
+                        kind: fetched.kind.as_deref(),
+                        meta: fetched.meta.clone(),
+                        cover: fetched.cover.as_deref(),
+                    },
                 )
                 .await?;
             return Ok(());
@@ -166,7 +212,16 @@ impl Jobs {
         let after = tokio::fs::metadata(&out).await?.len();
         tracing::info!(task_id, before, after, "transformed");
         self.hub
-            .publish_file(task_id, &out, &fetched.title, Some(&profile.kind))
+            .publish(
+                task_id,
+                Publish {
+                    path: &out,
+                    title: &fetched.title,
+                    kind: Some(&profile.kind),
+                    meta: fetched.meta.clone(),
+                    cover: fetched.cover.as_deref(),
+                },
+            )
             .await?;
         Ok(())
     }

@@ -1,0 +1,11 @@
+<li class="card{% if c.arriving %} arriving{% endif %}" data-shape="{{ c.shape }}">
+  {% if c.href.is_empty() %}<div class="card-link">{% else %}<a class="card-link" href="{{ c.href }}">{% endif %}
+    <span class="cover" style="--hue: {{ c.hue }}">
+      {% if let Some(src) = c.cover %}<img src="{{ src }}" alt="" loading="lazy">{% else %}<span class="initials" aria-hidden="true">{{ c.initials }}</span>{% endif %}
+      {% if let Some(b) = c.badge %}<span class="badge">{{ b }}</span>{% endif %}
+      {% if let Some(p) = c.percent %}<span class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ p }}" aria-label="{{ p }}% watched"><span style="width: {{ p }}%"></span></span>{% endif %}
+    </span>
+    <span class="card-title">{{ c.title }}</span>
+    {% if !c.subtitle.is_empty() %}<span class="card-sub">{{ c.subtitle }}</span>{% endif %}
+  {% if c.href.is_empty() %}</div>{% else %}</a>{% endif %}
+</li>

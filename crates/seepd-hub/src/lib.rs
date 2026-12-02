@@ -24,10 +24,13 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 pub use jobs::{Jobs, transform};
-pub use state::{Hub, PAIR_TICKET_TTL};
+pub use state::{Hub, PAIR_TICKET_TTL, Publish};
 
 /// Database migrations, oldest first. Append only.
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_init.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_init.sql"),
+    include_str!("../migrations/0002_edge_requests.sql"),
+];
 
 /// The hub's directory inside the data dir.
 pub const DIR: &str = "hub";
@@ -67,7 +70,7 @@ impl RunningHub {
         let blobs = BlobsProtocol::new(&store, Some(blob_events::blob_events(state.clone())));
         let router = iroh::protocol::Router::builder(endpoint)
             .accept(BLOBS_ALPN, blobs)
-            .accept(CONTROL_ALPN, control::ControlProtocol(state.clone()))
+            .accept(CONTROL_ALPN, control::ControlProtocol(jobs.clone()))
             .spawn();
 
         let listener = tokio::net::TcpListener::bind(config.hub.api_listen)

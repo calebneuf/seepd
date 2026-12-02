@@ -87,7 +87,13 @@ seepd edge pair|status       # pair once; read seep progress
   is an expiry plus a BLAKE3 MAC under that key, so logins survive power
   cuts and changing the password logs everyone out. `SameSite=Strict` plus
   an `Origin` check stop other sites from driving the page.
-  Planned: queue new tasks from the page.
+  Since M4 the page also browses the hub and queues tasks ("Get more"),
+  shelves the library by metadata in a sidebar (movies, TV, YouTube, ...),
+  and remembers playback position per item. Browsing is the one exception
+  to "database only": it borrows the seeper's open control connection
+  through a shared handle, one small request per QUIC stream, never the
+  blob connection. Picks themselves go into an outbox table that the seeper
+  delivers, so they survive outages and restarts.
 
 ### 3.3 Link
 
@@ -129,8 +135,21 @@ feed      {after, limit, wait_secs}  -> feed {manifests}   long-poll, max 25 s
 Manifest = {cursor, item_id, title, kind, blobs: [{role, name, hash, size}]}
 ```
 
-Planned: `tasks.create` from the edge (with a size/ETA estimate), task list
-and cancel, thumbnails. Bytes are always fetched separately through
+Added in M4:
+
+```
+catalog                              -> catalog {modules, profiles}
+browse    {module, query, limit}     -> entries [Entry]       up to ~2 min
+submit    {request, spec}            -> submitted {task_ids}  idempotent per (edge, request)
+tasks     {ids}                      -> tasks [TaskInfo]
+
+Manifest.meta = {collection, series, season, episode, name, year, date,
+                 duration_secs, summary}            all optional
+```
+
+A cover image rides along as a second blob with role `cover`. The edge
+estimates size before submitting from `duration_secs` and the profile's
+`kbps`. Planned: cancel. Bytes are always fetched separately through
 `iroh-blobs` by hash.
 
 The hub also serves a **local** JSON API (`127.0.0.1:8790` by default) used by

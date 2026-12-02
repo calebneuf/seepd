@@ -93,6 +93,59 @@ pub async fn download(req: RequestBuilder, dir: &Path, fallback: &str) -> Result
     Ok(path)
 }
 
+/// Largest cover image kept. Covers seep with the item, so they must stay
+/// small next to it.
+pub const MAX_COVER: u64 = 400 * 1024;
+
+/// Downloads a cover image into `dir/cover.<ext>`. Best effort: any problem
+/// (missing, too big, not an image) is logged and gives `None`.
+pub async fn cover(req: RequestBuilder, dir: &Path) -> Option<PathBuf> {
+    match try_cover(req, dir).await {
+        Ok(path) => path,
+        Err(err) => {
+            tracing::debug!("no cover: {err:#}");
+            None
+        }
+    }
+}
+
+async fn try_cover(req: RequestBuilder, dir: &Path) -> Result<Option<PathBuf>> {
+    let mut resp = send(req).await?;
+    let ext = match resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+    {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/gif" => "gif",
+        _ => return Ok(None),
+    };
+    if resp.content_length().is_some_and(|n| n > MAX_COVER) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() as u64 > MAX_COVER {
+            return Ok(None);
+        }
+    }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let path = dir.join(format!("cover.{ext}"));
+    tokio::fs::write(&path, &bytes).await?;
+    Ok(Some(path))
+}
+
 /// URL without query string, so tokens in queries never reach logs.
 fn redact(url: &reqwest::Url) -> String {
     let mut url = url.clone();

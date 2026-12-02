@@ -93,6 +93,18 @@ Folder IDs per module:
 A task that was running when the hub stopped is marked failed on the next
 start; add it again.
 
+The same browsing and queueing works from the edge page: **Get more** in
+the sidebar lists the hub's modules, browses them through the link, and
+queues picks with a quality choice and a size and time estimate. Picks made
+while the link is down wait on the edge and are sent when it comes back.
+
+Each item carries a little metadata (movie, episode, channel, season and
+episode numbers, running time, summary) and, where the source has one, a
+small cover image (at most 400 kB). The edge page uses it to shelve things:
+Movies, TV shows, YouTube, Podcasts, Music. Files with no metadata are
+guessed from their name: `Show.Name.S01E02.Title.mkv` is an episode,
+`Film Name (1999).mkv` is a movie.
+
 ## Profiles
 
 A profile is a list of ffmpeg output options. Built in:
@@ -106,7 +118,8 @@ A profile is a list of ffmpeg output options. Built in:
 | `audio-speech` | mono Opus 28k | ~13 MB |
 | `audio-music` | Opus 96k | ~43 MB |
 
-`none` (or `original`) skips transcoding. Add or override profiles:
+`none` (or `original`) skips transcoding. Add or override profiles
+(`kbps` is optional; it lets the edge estimate sizes before picking):
 
 ```toml
 [hub]
@@ -117,6 +130,7 @@ max_jobs = 2                 # fetch + transcode tasks at once
 ext = "opus"
 kind = "audio"
 ffmpeg = ["-vn", "-c:a", "libopus", "-b:a", "16k", "-ac", "1"]
+kbps = 16
 ```
 
 The AV1 profiles need an ffmpeg built with `libsvtav1` (most "full"
@@ -157,21 +171,32 @@ user. Stderr is otherwise logged at debug level.
 ```json
 {"items": [
   {"id": "abc", "title": "Episode 1", "kind": "video",
-   "group": "Some Show", "size": 123456789, "date": "2026-11-01"},
+   "group": "Some Show", "size": 123456789, "date": "2026-11-01",
+   "duration_secs": 1500},
   {"id": "show-7", "title": "Some Show", "kind": "folder"}
 ]}
 ```
 
 Only `id` and `title` are required. `kind` defaults to `file`; use `folder`
 for entries the user can browse into (seepd passes the ID back as `query`).
+`duration_secs` lets the edge estimate the size after a profile shrinks it.
 A bare array also works.
 
 **`fetch <id> <dir>`** writes one file into `<dir>` (an empty folder seepd
 creates and deletes afterwards). Optionally print:
 
 ```json
-{"file": "name-in-dir.mkv", "title": "Episode 1", "kind": "video"}
+{"file": "name-in-dir.mkv", "title": "Episode 1", "kind": "video",
+ "cover": "poster.jpg",
+ "meta": {"collection": "tv", "series": "Some Show", "season": 1,
+          "episode": 1, "name": "Pilot", "duration_secs": 1500}}
 ```
+
+`cover` names a small image the program also wrote into `<dir>` (ignored
+above 400 kB). `meta` fields are all optional: `collection` (`movies`, `tv`,
+`youtube`, `podcasts`, `music`, `videos`), `series`, `season`, `episode`,
+`name`, `year`, `date`, `duration_secs`, `summary`. Without `meta`, seepd
+guesses from the title.
 
 With no output, seepd takes the largest file in `<dir>` and titles it after
 the file name.

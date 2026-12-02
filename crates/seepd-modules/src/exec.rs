@@ -17,6 +17,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use seepd_core::ItemMeta;
 use seepd_core::api::Entry;
 use seepd_core::module::ExecModule;
 use serde::Deserialize;
@@ -42,6 +43,11 @@ struct FetchReply {
     file: Option<String>,
     title: Option<String>,
     kind: Option<String>,
+    /// Shelving metadata (`collection`, `series`, `season`, ...).
+    #[serde(default)]
+    meta: ItemMeta,
+    /// A cover image the program also wrote into the dir.
+    cover: Option<String>,
 }
 
 impl Exec {
@@ -92,11 +98,23 @@ impl Exec {
             path.file_stem()
                 .map_or_else(|| id.to_owned(), |s| s.to_string_lossy().into_owned())
         });
+        let cover = match reply.cover {
+            Some(name) if Path::new(&name).components().count() == 1 => {
+                let p = dir.join(name);
+                let small = tokio::fs::metadata(&p)
+                    .await
+                    .is_ok_and(|m| m.is_file() && m.len() <= crate::http::MAX_COVER);
+                small.then_some(p)
+            }
+            _ => None,
+        };
         Ok(Fetched {
             path,
             title,
             kind: reply.kind,
             owned: true,
+            meta: reply.meta,
+            cover,
         })
     }
 

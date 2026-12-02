@@ -77,6 +77,10 @@ pub struct Entry {
     /// Publish or added date, as the source gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
+    /// Running time in seconds, when known; lets the edge estimate the size
+    /// after a profile shrinks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<u64>,
 }
 
 fn default_entry_kind() -> String {
@@ -100,4 +104,25 @@ pub struct TaskInfo {
     pub error: Option<String>,
     /// Unix time of the last state change.
     pub updated_at: i64,
+}
+
+/// A transform profile, as the edge sees it when choosing one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileInfo {
+    /// Profile name.
+    pub name: String,
+    /// Kind of the result: `video` or `audio`.
+    pub kind: String,
+    /// Rough bitrate in kbit/s, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kbps: Option<u32>,
+}
+
+/// What the hub can fetch: its modules and profiles.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Catalog {
+    /// Configured modules.
+    pub modules: Vec<ModuleInfo>,
+    /// Transform profiles, by name.
+    pub profiles: Vec<ProfileInfo>,
 }

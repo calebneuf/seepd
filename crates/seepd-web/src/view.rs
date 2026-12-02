@@ -4,7 +4,7 @@
 
 use seepd_core::units::human_secs;
 use seepd_core::{ByteSize, Rate};
-use seepd_edge::{EdgeStatus, ItemStatus, PAUSED_INDEFINITELY};
+use seepd_edge::{EdgeStatus, ItemStatus, PAUSED_INDEFINITELY, RequestStatus};
 
 /// Extra round-trip time that counts as "the link is busy" for the wording.
 const QUEUEING_MS: u64 = 50;
@@ -179,7 +179,7 @@ pub fn live(status: &EdgeStatus) -> Live {
     } else if library.is_empty() {
         (
             "Nothing here yet.".to_owned(),
-            "Add something on the hub with seepd hub add file.".to_owned(),
+            "Pick something to fetch under Get more.".to_owned(),
             "idle",
         )
     } else {
@@ -222,6 +222,74 @@ pub fn live(status: &EdgeStatus) -> Live {
         incoming,
         library,
     }
+}
+
+/// One request on the queue page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestRow {
+    /// Edge request ID.
+    pub id: i64,
+    /// Title.
+    pub title: String,
+    /// `Plex · Demo Show · video-480p`.
+    pub source: String,
+    /// Where it is, in words.
+    pub status: String,
+    /// `waiting`, `working`, `done`, or `failed`: drives colour.
+    pub tone: &'static str,
+    /// `≈ 120 MB`, or empty.
+    pub estimate: String,
+    /// What went wrong, if anything.
+    pub error: Option<String>,
+    /// Can be removed from the list.
+    pub can_forget: bool,
+    /// Can be sent again.
+    pub can_retry: bool,
+}
+
+/// Rows for the queue page, newest first.
+#[must_use]
+pub fn request_rows(requests: &[RequestStatus], connected: bool) -> Vec<RequestRow> {
+    requests
+        .iter()
+        .map(|r| {
+            let (status, tone) = match (r.state.as_str(), r.hub_state.as_deref()) {
+                ("queued", _) if connected => ("Sending to the hub", "working"),
+                ("queued", _) => ("Waits for the link to the hub", "waiting"),
+                ("refused", _) => ("The hub refused it", "failed"),
+                (_, Some("fetching")) => ("The hub is downloading it", "working"),
+                (_, Some("transforming")) => ("The hub is shrinking it", "working"),
+                (_, Some("ready")) => ("Ready: seeping to you", "done"),
+                (_, Some("failed")) => ("Failed on the hub", "failed"),
+                (_, Some("cancelled")) => ("Cancelled on the hub", "failed"),
+                _ => ("Queued on the hub", "waiting"),
+            };
+            let mut source = vec![r.module.clone()];
+            source.extend(r.group.clone());
+            source.extend(r.profile.clone().map(|p| {
+                if p == "none" {
+                    "original".to_owned()
+                } else {
+                    p
+                }
+            }));
+            let failed = tone == "failed";
+            RequestRow {
+                id: r.id,
+                title: r.title.clone(),
+                source: source.join(" · "),
+                status: status.to_owned(),
+                tone,
+                estimate: r
+                    .estimate_bytes
+                    .map(|b| format!("≈ {}", ByteSize(b).human()))
+                    .unwrap_or_default(),
+                error: r.error.clone().filter(|_| failed),
+                can_forget: r.state == "queued" || r.is_settled(),
+                can_retry: failed,
+            }
+        })
+        .collect()
 }
 
 /// How the player should show a file.
@@ -358,6 +426,44 @@ mod tests {
         s.hub = None;
         assert_eq!(live(&s).headline, "Not connected to a hub yet.");
         assert!(!live(&s).paired);
+    }
+
+    #[test]
+    fn request_rows_read_naturally() {
+        let req = |state: &str, hub: Option<&str>| RequestStatus {
+            id: 1,
+            module: "plex".into(),
+            entry_id: "9".into(),
+            title: "Film".into(),
+            kind: "video".into(),
+            group: None,
+            profile: Some("video-480p".into()),
+            estimate_bytes: Some(120_000_000),
+            state: state.into(),
+            hub_task_id: None,
+            hub_state: hub.map(str::to_owned),
+            error: Some("boom".into()),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let rows = request_rows(
+            &[
+                req("queued", None),
+                req("sent", Some("transforming")),
+                req("sent", Some("failed")),
+            ],
+            false,
+        );
+        assert_eq!(rows[0].status, "Waits for the link to the hub");
+        assert!(rows[0].can_forget && !rows[0].can_retry);
+        assert_eq!(rows[0].error, None, "errors only show on failures");
+        assert_eq!(rows[1].status, "The hub is shrinking it");
+        assert!(!rows[1].can_forget, "can't forget work in progress");
+        assert_eq!(rows[1].source, "plex · video-480p");
+        assert_eq!(rows[1].estimate, "≈ 120.0 MB");
+        assert_eq!(rows[2].tone, "failed");
+        assert!(rows[2].can_retry && rows[2].can_forget);
+        assert_eq!(rows[2].error.as_deref(), Some("boom"));
     }
 
     #[test]

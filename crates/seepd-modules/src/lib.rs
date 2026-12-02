@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 pub use http::safe_file_name;
 pub use seepd_core::api::Entry;
-use seepd_core::{ModuleConfig, api::ModuleInfo};
+use seepd_core::{ItemMeta, ModuleConfig, api::ModuleInfo};
 
 /// An original fetched by a module, ready for the hub to transform or
 /// publish.
@@ -47,6 +47,12 @@ pub struct Fetched {
     /// `true` when the file was downloaded into the work dir and may be
     /// deleted after publishing; `false` for files the module only points at.
     pub owned: bool,
+    /// What the item is, for shelving on the edge. Empty when unknown; the
+    /// hub then guesses from the title.
+    pub meta: ItemMeta,
+    /// A small cover image (poster or thumbnail) in the work dir, if the
+    /// source has one. Best effort: never fails a fetch.
+    pub cover: Option<PathBuf>,
 }
 
 /// A ready-to-use module built from its config.

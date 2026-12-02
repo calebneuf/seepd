@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Queue – seepd{% endblock %}
+{% block body %}
+<main id="live" class="page" data-live="/queue/live" aria-live="polite">
+{% include "queue_live.html" %}
+</main>
+{% endblock %}

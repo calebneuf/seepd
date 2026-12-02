@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}{{ s.name }} – seepd{% endblock %}
+{% block body %}
+<main class="page wide">
+  <a class="back" href="/shelf/{{ shelf.key }}">← {{ shelf.label }}</a>
+  <header class="series-head" data-shape="{{ s.shape }}">
+    <span class="cover" style="--hue: {{ s.hue }}">
+      {% if let Some(src) = s.cover %}<img src="{{ src }}" alt="">{% else %}<span class="initials" aria-hidden="true">{{ s.initials }}</span>{% endif %}
+    </span>
+    <div>
+      <h1 class="headline">{{ s.name }}</h1>
+      <p class="detail">{{ s.summary }}</p>
+      {% if let Some(up) = s.next_up %}<a class="play" href="{{ up.href }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>{{ up.label }}</a>{% endif %}
+    </div>
+  </header>
+  {% for season in s.seasons %}
+  <section class="season">
+    {% if !season.label.is_empty() %}<h2 class="section-h">{{ season.label }}</h2>{% endif %}
+    <ol class="episodes"{% if s.dated %} data-dated{% endif %}>
+      {% for r in season.rows %}
+      <li class="ep{% if r.watched %} watched{% endif %}{% if !r.playable %} arriving{% endif %}">
+        <span class="ep-code">{{ r.code }}</span>
+        {% if r.playable %}<a class="ep-name" href="{{ r.href }}">{{ r.name }}</a>{% else %}<span class="ep-name">{{ r.name }}</span>{% endif %}
+        <span class="ep-meta">{{ r.meta }}</span>
+        {% if r.playable %}
+        <form class="ep-mark" method="post" action="/items/{{ r.id }}/watched">
+          <input type="hidden" name="back" value="{{ here }}">
+          {% if r.watched %}
+          <button name="watched" value="0" title="Mark as not watched" aria-label="Watched. Mark {{ r.name }} as not watched"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></button>
+          {% else %}
+          <button name="watched" value="1" title="Mark as watched" aria-label="Mark {{ r.name }} as watched"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg></button>
+          {% endif %}
+        </form>
+        {% endif %}
+        {% if let Some(p) = r.percent %}<span class="ep-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ p }}" aria-label="{{ p }}% watched"><span style="width: {{ p }}%"></span></span>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% endfor %}
+</main>
+{% endblock %}

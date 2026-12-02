@@ -41,8 +41,7 @@ Small, shippable milestones. Each one is useful on its own.
 - ✅ Login for the page: optional password (set from the page or
   `seepd edge password`), Argon2id hash, signed 30-day session cookie that
   survives restarts, cross-site POSTs refused, lockout after 10 wrong tries
-- Browse and queue from the edge page (needs the control protocol to carry
-  tasks; M4)
+- ✅ Browse and queue from the edge page (done in M4)
 
 ## M3.5: Click-to-setup
 - Hub setup wizard (tools check, sources, quality slider)
@@ -54,8 +53,26 @@ Small, shippable milestones. Each one is useful on its own.
 - Encoder detection + hardware transcode (Quick Sync, NVENC, AMF)
 - Raspberry Pi OS image for the edge
 
-## M4: Tasks from the edge
-- Queue tasks from edge UI / CLI, estimate before commit
+## M4: Tasks from the edge (in progress)
+- ✅ Control protocol carries `catalog`, `browse`, `submit` (idempotent by
+  edge request ID), and `tasks`
+- ✅ "Get more" on the edge page: browse the hub's modules through the link,
+  pick with a quality choice, size and arrival estimate before committing;
+  picks made offline wait on the edge and go out when the link returns
+- ✅ Queue page: where each pick is (on the edge, on the hub, shrinking,
+  seeping), with retry and remove
+- ✅ Item metadata and covers from Plex, Jellyfin, TubeArchivist, podcasts,
+  and exec adapters; name guessing for folders and files
+- ✅ Library shelves in a sidebar (Movies, TV shows, YouTube, Podcasts,
+  Music, ...), series pages by season, "Continue watching" and "Up next"
+- ✅ Player: resume where you left off (ask / always / never), progress
+  shared across devices, autoplay next with countdown, skip buttons,
+  speed, keyboard keys, mark watched
+- Tested: protocol and outbox end to end against a real hub (folder module),
+  page rendering, grouping and estimate logic; by hand in a browser with a
+  folder and an exec adapter. Not yet against live Plex/Jellyfin/TA.
+- Queue from the CLI (`seepd edge get`)
+- Cancel a task on the hub
 - Recurring tasks (subscriptions)
 - URL snapshot + search modules
 

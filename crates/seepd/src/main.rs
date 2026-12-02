@@ -435,19 +435,21 @@ fn init_logging(config: &Config) {
 /// is a convenience: if it fails (say, its port is taken) seeping continues.
 async fn run_edge(config: &Config) -> Result<()> {
     let (stop, stopped) = tokio::sync::watch::channel(false);
+    let link = seepd_edge::HubLink::new();
     let page = config.edge.ui.enabled.then(|| {
         let mut stopped = stopped.clone();
         let config = config.clone();
+        let link = link.clone();
         tokio::spawn(async move {
             let until_stopped = async move {
                 let _ = stopped.wait_for(|s| *s).await;
             };
-            if let Err(err) = seepd_web::serve_edge(config, until_stopped).await {
+            if let Err(err) = seepd_web::serve_edge(config, link, until_stopped).await {
                 tracing::error!("edge page stopped: {err:#}");
             }
         })
     });
-    let result = seepd_edge::run(config, shutdown_signal()).await;
+    let result = seepd_edge::run_with_link(config, link, shutdown_signal()).await;
     stop.send(true).ok();
     if let Some(page) = page {
         page.await.ok();

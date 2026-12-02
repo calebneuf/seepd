@@ -10,6 +10,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use reqwest::Client;
+use seepd_core::ItemMeta;
 use seepd_core::api::Entry;
 use seepd_core::module::PodcastModule;
 
@@ -53,6 +54,7 @@ impl Podcast {
                         group: None,
                         size: None,
                         date: None,
+                        duration_secs: None,
                     });
                 }
                 Ok(out)
@@ -82,8 +84,8 @@ impl Podcast {
     }
 
     pub async fn fetch(&self, id: &str, dir: &Path) -> Result<Fetched> {
-        let (url, title) = if is_url(id) {
-            (id.to_owned(), None)
+        let (url, title, meta) = if is_url(id) {
+            (id.to_owned(), None, ItemMeta::default())
         } else {
             let ep = self
                 .all_episodes()
@@ -91,7 +93,15 @@ impl Podcast {
                 .into_iter()
                 .find(|e| e.entry.id == id)
                 .with_context(|| format!("no episode {id:?} in the configured feeds"))?;
-            (ep.url, Some(ep.entry.title))
+            let meta = ItemMeta {
+                collection: Some("podcasts".into()),
+                series: ep.entry.group.clone(),
+                name: Some(ep.entry.title.clone()),
+                date: ep.entry.date.as_deref().and_then(iso_date),
+                duration_secs: ep.entry.duration_secs,
+                ..ItemMeta::default()
+            };
+            (ep.url, Some(ep.entry.title), meta)
         };
         let fallback = title.clone().unwrap_or_else(|| "episode".into());
         let path = http::download(self.http.get(&url), dir, &fallback).await?;
@@ -100,11 +110,17 @@ impl Podcast {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default()
         });
+        let mut meta = meta;
+        if meta.collection.is_none() {
+            meta.collection = Some("podcasts".into());
+        }
         Ok(Fetched {
             path,
             title,
             kind: Some("audio".into()),
             owned: true,
+            meta,
+            cover: None,
         })
     }
 
@@ -138,6 +154,23 @@ impl Podcast {
         let text = http::text(self.http.get(url)).await?;
         parse_feed(&text).with_context(|| format!("reading feed {url}"))
     }
+}
+
+/// `itunes:duration`: seconds, `MM:SS`, or `HH:MM:SS`.
+fn parse_duration(text: &str) -> Option<u64> {
+    let mut total: u64 = 0;
+    for part in text.trim().split(':') {
+        let n: f64 = part.trim().parse().ok()?;
+        total = total * 60 + n.max(0.0) as u64;
+    }
+    (total > 0).then_some(total)
+}
+
+/// A feed date (RFC 2822 or RFC 3339) as `YYYY-MM-DD`.
+fn iso_date(text: &str) -> Option<String> {
+    let secs = parse_date(text)?;
+    let ts = jiff::Timestamp::from_second(secs).ok()?;
+    Some(ts.strftime("%Y-%m-%d").to_string())
 }
 
 fn is_url(s: &str) -> bool {
@@ -204,6 +237,9 @@ fn parse_feed(text: &str) -> Result<(String, Vec<Episode>)> {
                     .and_then(|l| l.parse().ok())
                     .filter(|&n: &u64| n > 0),
                 date,
+                duration_secs: child_text(item, "duration")
+                    .as_deref()
+                    .and_then(parse_duration),
             },
             url: url.to_owned(),
             sort_key,

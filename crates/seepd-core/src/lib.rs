@@ -13,7 +13,7 @@ pub mod task;
 pub mod units;
 
 pub use config::{Config, ConfigError, LinkMode};
-pub use manifest::{BlobRef, Manifest};
+pub use manifest::{BlobRef, ItemMeta, Manifest};
 pub use module::{ModuleConfig, Profile, Secret, Transport};
 pub use schedule::{ScheduleRule, TimeOfDay};
 pub use task::{Priority, TaskSpec};

@@ -1,23 +1,68 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} – seepd{% endblock %}
+{% block head %}<script src="/static/player.js" defer></script>{% endblock %}
 {% block body %}
-<main class="page item">
-  <a class="back" href="/">Back to everything</a>
-  <h1 class="headline">{{ title }}</h1>
+<main class="page wide item">
+  <a class="back" href="{{ back_href }}">← {{ back_label }}</a>
 
-  {% match media %}
-  {% when Media::Video %}
-  <video class="player" src="{{ main_url }}" controls preload="metadata"></video>
-  <p class="hint">Won't play? Some formats only work in certain browsers. Download it and use a video app.</p>
-  {% when Media::Audio %}
-  <audio class="player" src="{{ main_url }}" controls preload="metadata"></audio>
-  {% when Media::Image %}
-  <img class="player" src="{{ main_url }}" alt="{{ title }}">
-  {% when Media::Other %}
-  {% endmatch %}
+  <div class="stage" id="stage" data-item="{{ id }}" data-resume="{{ resume_at }}" data-resume-label="{{ resume_label }}" data-resume-mode="{{ prefs.resume.as_str() }}" data-speed="{{ prefs.speed }}" data-autoplay-next="{% if prefs.autoplay_next %}1{% else %}0{% endif %}" data-countdown="{{ prefs.countdown_secs }}"{% if let Some(n) = next %} data-next="{{ n.href }}" data-next-title="{{ n.subtitle }}"{% endif %}>
+    {% match media %}
+    {% when Media::Video %}
+    <video class="player" src="{{ main_url }}" controls preload="metadata" playsinline{% if let Some(c) = cover %} poster="{{ c }}"{% endif %}></video>
+    {% when Media::Audio %}
+    <div class="sound">
+      <span class="cover" style="--hue: 180">{% if let Some(c) = cover %}<img src="{{ c }}" alt="">{% endif %}</span>
+      <audio class="player" src="{{ main_url }}" controls preload="metadata"></audio>
+    </div>
+    {% when Media::Image %}
+    <img class="player still" src="{{ main_url }}" alt="{{ title }}">
+    {% when Media::Other %}
+    <p class="hint">This is a file to download, not something to play here.</p>
+    {% endmatch %}
+    <div class="overlay" hidden></div>
+  </div>
 
-  <section class="list" aria-labelledby="files-h">
-    <h2 id="files-h">{% if files.len() == 1 %}File{% else %}Files{% endif %}</h2>
+  {% if playable %}
+  <div class="deck" aria-label="Player controls">
+    <button type="button" data-skip="-{{ prefs.skip_back }}" title="Back {{ prefs.skip_back }} seconds (J)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>{{ prefs.skip_back }}s
+    </button>
+    <button type="button" data-skip="{{ prefs.skip_forward }}" title="Forward {{ prefs.skip_forward }} seconds (L)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v4h-4"/></svg>{{ prefs.skip_forward }}s
+    </button>
+    <label class="speed">Speed
+      <select data-speed>
+        {% for o in speed_options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.value }}×</option>{% endfor %}
+      </select>
+    </label>
+    <span class="deck-gap"></span>
+    <form method="post" action="/items/{{ id }}/watched">
+      {% if watched %}
+      <button name="watched" value="0">Mark not watched</button>
+      {% else %}
+      <button name="watched" value="1">Mark watched</button>
+      {% endif %}
+    </form>
+  </div>
+  {% endif %}
+
+  <header class="item-head">
+    {% if let Some(name) = series_name %}<a class="kicker" href="{{ series_href }}">{{ name }}</a>{% endif %}
+    <h1 class="headline">{{ heading }}</h1>
+    <p class="facts">{{ facts }}{% if watched %} · <span class="seen">Watched</span>{% endif %}</p>
+    {% if let Some(text) = summary %}<p class="summary">{{ text }}</p>{% endif %}
+    {% if is_video %}<p class="hint">Won't play? Some formats only work in certain browsers. Download it and use a video app.</p>{% endif %}
+  </header>
+
+  {% if let Some(c) = next %}
+  <section class="band" aria-labelledby="next-h">
+    <h2 id="next-h" class="section-h">Up next</h2>
+    <ul class="rail">{% include "card.html" %}</ul>
+  </section>
+  {% endif %}
+
+  <details class="files">
+    <summary>{% if files.len() == 1 %}File{% else %}Files{% endif %}</summary>
     <ul>
       {% for f in files %}
       <li class="row done">
@@ -26,6 +71,6 @@
       </li>
       {% endfor %}
     </ul>
-  </section>
+  </details>
 </main>
 {% endblock %}

@@ -262,22 +262,28 @@ pub struct Profile {
     pub kind: String,
     /// ffmpeg output options, placed between `-i <input>` and the output path.
     pub ffmpeg: Vec<String>,
+    /// Rough total bitrate of the result in kbit/s (video plus audio), used
+    /// to estimate sizes before anything is fetched. Unknown if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kbps: Option<u32>,
 }
 
 /// The profiles seepd ships with, by name.
 #[must_use]
 #[rustfmt::skip]
 pub fn builtin_profiles() -> BTreeMap<String, Profile> {
-    fn p(ext: &str, kind: &str, args: &[&str]) -> Profile {
+    fn p(ext: &str, kind: &str, kbps: u32, args: &[&str]) -> Profile {
         Profile {
             ext: ext.to_owned(),
             kind: kind.to_owned(),
             ffmpeg: args.iter().map(|s| (*s).to_owned()).collect(),
+            kbps: Some(kbps),
         }
     }
     let video_480p = p(
         "webm",
         "video",
+        270,
         &[
             "-map", "0:v:0", "-map", "0:a:0?", "-sn",
             "-vf", "scale=-2:'min(480,ih)'",
@@ -288,6 +294,7 @@ pub fn builtin_profiles() -> BTreeMap<String, Profile> {
     let video_720p = p(
         "webm",
         "video",
+        515,
         &[
             "-map", "0:v:0", "-map", "0:a:0?", "-sn",
             "-vf", "scale=-2:'min(720,ih)'",
@@ -298,6 +305,7 @@ pub fn builtin_profiles() -> BTreeMap<String, Profile> {
     let video_480p_h264 = p(
         "mp4",
         "video",
+        420,
         &[
             "-map", "0:v:0", "-map", "0:a:0?", "-sn",
             "-vf", "scale=-2:'min(480,ih)'",
@@ -310,6 +318,7 @@ pub fn builtin_profiles() -> BTreeMap<String, Profile> {
     let talk = p(
         "webm",
         "video",
+        135,
         &[
             "-map", "0:v:0", "-map", "0:a:0?", "-sn",
             "-vf", "scale=-2:'min(480,ih)',fps=15",
@@ -320,9 +329,10 @@ pub fn builtin_profiles() -> BTreeMap<String, Profile> {
     let speech = p(
         "opus",
         "audio",
+        28,
         &["-vn", "-c:a", "libopus", "-b:a", "28k", "-ac", "1", "-application", "voip"],
     );
-    let music = p("opus", "audio", &["-vn", "-c:a", "libopus", "-b:a", "96k"]);
+    let music = p("opus", "audio", 96, &["-vn", "-c:a", "libopus", "-b:a", "96k"]);
     BTreeMap::from([
         ("video-480p".to_owned(), video_480p),
         ("video-720p".to_owned(), video_720p),

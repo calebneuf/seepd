@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Get more – seepd{% endblock %}
+{% block body %}
+<main class="page">
+  <h1 class="headline">Get more</h1>
+  <p class="detail">Pick what the hub should fetch. It shrinks it at home, then it seeps down here while the link is free.</p>
+  {% if let Some(n) = note %}<p class="note">{{ n }}</p>{% endif %}
+  <ul class="modules">
+    {% for m in modules %}
+    <li class="module">
+      <div class="module-head">
+        <a class="module-name" href="{{ m.href }}">{{ m.name }}</a>
+        <span class="module-what">{{ m.what }}</span>
+      </div>
+      <div class="chips">{% for s in m.starts %}<a href="{{ s.href }}">{{ s.label }}</a>{% endfor %}</div>
+      <form class="search" action="{{ m.href }}" method="get">
+        <input name="q" type="search" placeholder="Search {{ m.name }}" aria-label="Search {{ m.name }}">
+        <button type="submit">Search</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% if modules.is_empty() && note.is_none() %}
+  <p class="empty">The hub has no modules set up yet. Add <code>[[hub.module]]</code> tables to its <code>seepd.toml</code>.</p>
+  {% endif %}
+</main>
+{% endblock %}

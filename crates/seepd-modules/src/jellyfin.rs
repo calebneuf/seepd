@@ -13,11 +13,15 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use reqwest::{Client, RequestBuilder};
+use seepd_core::ItemMeta;
 use seepd_core::api::Entry;
 use seepd_core::module::JellyfinModule;
 use serde_json::Value;
 
 use crate::{Fetched, http};
+
+/// Extra fields every item query asks for.
+const FIELDS: &str = "MediaSources,Overview";
 
 const TYPES: &str = "Movie,Series,Episode,Audio,AudioBook,MusicVideo,Video";
 
@@ -52,14 +56,14 @@ impl Jellyfin {
                 ("Recursive", "true"),
                 ("IncludeItemTypes", "Episode"),
                 ("SortBy", "ParentIndexNumber,IndexNumber"),
-                ("Fields", "MediaSources"),
+                ("Fields", FIELDS),
                 ("Limit", &limit),
             ]),
             Some(q) => self.get("/Items").query(&[
                 ("SearchTerm", q),
                 ("Recursive", "true"),
                 ("IncludeItemTypes", TYPES),
-                ("Fields", "MediaSources"),
+                ("Fields", FIELDS),
                 ("Limit", &limit),
             ]),
             None => self.get("/Items").query(&[
@@ -70,7 +74,7 @@ impl Jellyfin {
                 ),
                 ("SortBy", "DateCreated"),
                 ("SortOrder", "Descending"),
-                ("Fields", "MediaSources"),
+                ("Fields", FIELDS),
                 ("Limit", &limit),
             ]),
         };
@@ -82,11 +86,8 @@ impl Jellyfin {
         if id.starts_with("series:") {
             bail!("{id} is a series; browse it and add episodes by their IDs");
         }
-        let reply = http::json(
-            self.get("/Items")
-                .query(&[("Ids", id), ("Fields", "MediaSources")]),
-        )
-        .await?;
+        let reply =
+            http::json(self.get("/Items").query(&[("Ids", id), ("Fields", FIELDS)])).await?;
         let item = http::list(&reply)
             .first()
             .with_context(|| format!("Jellyfin has no item {id:?}"))?;
@@ -99,13 +100,75 @@ impl Jellyfin {
         let fallback = format!("{}.{container}", entry.title);
         let path =
             http::download(self.get(&format!("/Items/{id}/Download")), dir, &fallback).await?;
+        // Episodes get the series poster, so a show looks like one shelf.
+        let art_id = http::str_of(item, "SeriesId").unwrap_or_else(|| id.to_owned());
+        let cover = http::cover(
+            self.get(&format!("/Items/{art_id}/Images/Primary"))
+                .query(&[("maxWidth", "320"), ("quality", "80")]),
+            dir,
+        )
+        .await;
         Ok(Fetched {
             path,
             title: entry.title,
             kind: Some(entry.kind),
             owned: true,
+            meta: meta_of(item),
+            cover,
         })
     }
+}
+
+/// Jellyfin ticks are 100 ns.
+fn duration_of(item: &Value) -> Option<u64> {
+    item.get("RunTimeTicks")
+        .and_then(Value::as_u64)
+        .map(|t| t / 10_000_000)
+}
+
+fn meta_of(item: &Value) -> ItemMeta {
+    let num = |k: &str| {
+        item.get(k)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let base = ItemMeta {
+        name: http::str_of(item, "Name"),
+        year: num("ProductionYear"),
+        date: http::str_of(item, "PremiereDate").map(|d| d.chars().take(10).collect()),
+        duration_secs: duration_of(item),
+        ..ItemMeta::default()
+    };
+    let meta = match item.get("Type").and_then(Value::as_str).unwrap_or("") {
+        "Episode" => ItemMeta {
+            collection: Some("tv".into()),
+            series: http::str_of(item, "SeriesName"),
+            season: num("ParentIndexNumber"),
+            episode: num("IndexNumber"),
+            ..base
+        },
+        "Movie" => ItemMeta {
+            collection: Some("movies".into()),
+            ..base
+        },
+        "Audio" => ItemMeta {
+            collection: Some("music".into()),
+            series: http::str_of(item, "Album"),
+            episode: num("IndexNumber"),
+            ..base
+        },
+        "AudioBook" => ItemMeta {
+            collection: Some("podcasts".into()),
+            series: http::str_of(item, "Album"),
+            episode: num("IndexNumber"),
+            ..base
+        },
+        _ => ItemMeta {
+            collection: Some("videos".into()),
+            ..base
+        },
+    };
+    meta.with_summary(http::str_of(item, "Overview").as_deref())
 }
 
 fn to_entry(item: &Value) -> Option<Entry> {
@@ -153,6 +216,7 @@ fn to_entry(item: &Value) -> Option<Entry> {
         group,
         size: item.pointer("/MediaSources/0/Size").and_then(Value::as_u64),
         date: http::str_of(item, "PremiereDate").map(|d| d.chars().take(10).collect()),
+        duration_secs: duration_of(item),
     })
 }
 
@@ -241,6 +305,9 @@ mod tests {
         assert_eq!(got.path.file_name().unwrap(), "Pilot.mkv");
         assert_eq!(std::fs::read(&got.path).unwrap(), b"hello jelly");
         assert_eq!(got.kind.as_deref(), Some("video"));
+        assert_eq!(got.meta.collection.as_deref(), Some("tv"));
+        assert_eq!(got.meta.series.as_deref(), Some("Demo Show"));
+        assert_eq!(got.meta.episode, Some(2));
         assert!(m.fetch("series:s1", dir.path()).await.is_err());
 
         let err = module(url, "wrong").list(None, 5).await.unwrap_err();

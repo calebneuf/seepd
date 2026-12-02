@@ -14,6 +14,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use reqwest::{Client, RequestBuilder};
+use seepd_core::ItemMeta;
 use seepd_core::api::Entry;
 use seepd_core::module::PlexModule;
 use serde_json::Value;
@@ -109,13 +110,78 @@ impl Plex {
             &fallback,
         )
         .await?;
+        // Episodes get the show's poster, so a series looks like one shelf.
+        let art = http::str_of(item, "grandparentThumb")
+            .filter(|_| item.get("type").and_then(Value::as_str) == Some("episode"))
+            .or_else(|| http::str_of(item, "thumb"));
+        let cover = match art {
+            Some(art) => {
+                let req = self.get("/photo/:/transcode").query(&[
+                    ("width", "320"),
+                    ("height", "480"),
+                    ("minSize", "1"),
+                    ("upscale", "0"),
+                    ("url", art.as_str()),
+                ]);
+                http::cover(req, dir).await
+            }
+            None => None,
+        };
         Ok(Fetched {
             path,
             title: entry.title,
             kind: Some(entry.kind),
             owned: true,
+            meta: meta_of(item),
+            cover,
         })
     }
+}
+
+fn meta_of(item: &Value) -> ItemMeta {
+    let num = |k: &str| {
+        item.get(k)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    let base = ItemMeta {
+        name: http::str_of(item, "title"),
+        year: num("year"),
+        date: http::str_of(item, "originallyAvailableAt"),
+        duration_secs: duration_of(item),
+        ..ItemMeta::default()
+    };
+    let meta = match item.get("type").and_then(Value::as_str).unwrap_or("") {
+        "episode" => ItemMeta {
+            collection: Some("tv".into()),
+            series: http::str_of(item, "grandparentTitle"),
+            season: num("parentIndex"),
+            episode: num("index"),
+            ..base
+        },
+        "movie" => ItemMeta {
+            collection: Some("movies".into()),
+            ..base
+        },
+        "track" => ItemMeta {
+            collection: Some("music".into()),
+            series: http::str_of(item, "parentTitle"),
+            episode: num("index"),
+            ..base
+        },
+        _ => ItemMeta {
+            collection: Some("videos".into()),
+            ..base
+        },
+    };
+    meta.with_summary(http::str_of(item, "summary").as_deref())
+}
+
+/// Plex durations are milliseconds.
+fn duration_of(item: &Value) -> Option<u64> {
+    item.get("duration")
+        .and_then(Value::as_u64)
+        .map(|ms| ms / 1000)
 }
 
 /// `MediaContainer.<field>` as a slice.
@@ -181,6 +247,7 @@ fn to_entry(item: &Value) -> Option<Entry> {
         group,
         size: item.pointer("/Media/0/Part/0/size").and_then(Value::as_u64),
         date: http::str_of(item, "originallyAvailableAt"),
+        duration_secs: duration_of(item),
     })
 }
 
@@ -270,6 +337,11 @@ mod tests {
         let got = m.fetch("101", dir.path()).await.unwrap();
         assert_eq!(std::fs::read(&got.path).unwrap(), b"plex bytes");
         assert_eq!(got.path.file_name().unwrap(), "file.mkv");
+        assert_eq!(got.meta.collection.as_deref(), Some("tv"));
+        assert_eq!(got.meta.series.as_deref(), Some("Demo Show"));
+        assert_eq!((got.meta.season, got.meta.episode), (Some(1), Some(3)));
+        assert_eq!(got.meta.name.as_deref(), Some("Pilot"));
+        assert!(got.cover.is_none(), "no art, no cover");
         assert!(m.fetch("show:7", dir.path()).await.is_err());
     }
 }
