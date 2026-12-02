@@ -57,6 +57,12 @@ unwrap_used = "warn"
 expect_used = "warn"
 dbg_macro = "warn"
 
+# Debug builds: no debug info for dependencies (iroh, tokio, axum, ...).
+# It made each test binary hundreds of MB and filled disks; seepd's own
+# crates keep theirs, so backtraces in our code stay readable.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
