@@ -146,6 +146,7 @@ impl Forecast {
             None
         };
         let page = render(&name, &reply, aurora.as_ref());
+        let glance = glance(&reply);
         let path = dir.join(format!("{} forecast.html", crate::safe_file_name(&name)));
         tokio::fs::write(&path, page).await?;
         let date = reply
@@ -165,7 +166,8 @@ impl Forecast {
                 date,
                 latest_only: true,
                 ..ItemMeta::default()
-            },
+            }
+            .with_summary(glance.as_deref()),
             cover: None,
         })
     }
@@ -283,6 +285,24 @@ fn icon_svg(code: i64, day: bool, class: &str, label: &str) -> String {
         escape(label),
         icon(code, day)
     )
+}
+
+/// One line for the edge's list of places: `-3° Clear · feels -8° · today
+/// -10° to 4°`. `None` if the reply has no current temperature.
+fn glance(r: &Value) -> Option<String> {
+    let deg = |v: Option<&Value>| v.and_then(Value::as_f64).map(|n| format!("{n:.0}°"));
+    let cur = |k: &str| r.pointer(&format!("/current/{k}"));
+    let mut parts = vec![format!(
+        "{} {}",
+        deg(cur("temperature_2m"))?,
+        sky(cur("weather_code").and_then(Value::as_i64).unwrap_or(-1))
+    )];
+    parts.extend(deg(cur("apparent_temperature")).map(|f| format!("feels {f}")));
+    let today = |k: &str| deg(arr(r, &format!("/daily/{k}")).first());
+    if let (Some(lo), Some(hi)) = (today("temperature_2m_min"), today("temperature_2m_max")) {
+        parts.push(format!("today {lo} to {hi}"));
+    }
+    Some(parts.join(" · "))
 }
 
 fn render(name: &str, r: &Value, aurora: Option<&Aurora>) -> String {
@@ -762,6 +782,10 @@ mod tests {
         assert_eq!(got.meta.collection.as_deref(), Some("forecasts"));
         assert_eq!(got.meta.series.as_deref(), Some("Moab <UT>"));
         assert_eq!(got.meta.date.as_deref(), Some("2026-12-02"));
+        assert_eq!(
+            got.meta.summary.as_deref(),
+            Some("4° Overcast · feels 1° · today -2° to 6°")
+        );
         assert!(page.contains("<b>7%</b> chance overhead"), "aurora here");
         assert!(page.contains("up to 30%"), "best within 10° north, not 60°");
         assert!(page.contains("Kp 5.3"), "only future Kp");

@@ -619,4 +619,26 @@
     showChrome();
     event.preventDefault();
   });
+  // Under the player: what the file really is (resolution, bitrate),
+  // beside the hub profile that made it.
+  const quality = document.getElementById("quality");
+  const qualityText = quality && quality.querySelector("[data-quality-text]");
+  const showQuality = () => {
+    if (!qualityText) return;
+    const parts = [];
+    const w = media.videoWidth;
+    const h = media.videoHeight;
+    if (isVideo && w && h) parts.push(`${Math.min(w, h)}p (${w}×${h})`);
+    const size = Number(quality.dataset.size) || 0;
+    if (size && Number.isFinite(media.duration) && media.duration > 0) {
+      const kbps = (size * 8) / media.duration / 1000;
+      parts.push(kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbit/s` : `${Math.round(kbps)} kbit/s`);
+    }
+    if (qualityText.dataset.profile) parts.push(qualityText.dataset.profile);
+    if (!parts.length) return;
+    qualityText.textContent = parts.join(" · ");
+    quality.hidden = false;
+  };
+  if (media.readyState >= 1) showQuality();
+  else media.addEventListener("loadedmetadata", showQuality, { once: true });
 })();

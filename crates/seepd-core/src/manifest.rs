@@ -101,6 +101,10 @@ pub struct ItemMeta {
     /// (forecasts, camera digests): the edge keeps only the newest.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub latest_only: bool,
+    /// The hub profile the file was shrunk with, or `none` for the
+    /// original as the source had it. Absent from older hubs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 impl ItemMeta {

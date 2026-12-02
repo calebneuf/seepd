@@ -201,9 +201,10 @@ impl Jobs {
             let jobs = self.clone();
             let module = spec.module.clone();
             let item = item.clone();
-            let profile = profile.clone().map(|(_, p)| p);
+            let profile = profile.clone();
             tokio::spawn(async move {
-                if let Err(err) = jobs.run(task_id, &module, &item, profile.as_ref()).await {
+                let profile = profile.as_ref().map(|(n, p)| (n.as_str(), p));
+                if let Err(err) = jobs.run(task_id, &module, &item, profile).await {
                     tracing::warn!(task_id, module, item, "task failed: {err:#}");
                     if let Err(e) =
                         jobs.hub
@@ -222,7 +223,7 @@ impl Jobs {
         task_id: i64,
         module: &str,
         item: &str,
-        profile: Option<&Profile>,
+        profile: Option<(&str, &Profile)>,
     ) -> Result<()> {
         let _slot = self.slots.acquire().await?;
         let dir = self.work.join(format!("task-{task_id}"));
@@ -239,13 +240,16 @@ impl Jobs {
         task_id: i64,
         module: &str,
         item: &str,
-        profile: Option<&Profile>,
+        profile: Option<(&str, &Profile)>,
         dir: &Path,
     ) -> Result<()> {
         let (_, m) = self.modules.get(module).context("module was removed")?;
         self.hub.set_task_state(task_id, "fetching", None)?;
         tracing::info!(task_id, module, item, "fetching");
-        let fetched = m.fetch(item, dir).await?;
+        let mut fetched = m.fetch(item, dir).await?;
+        // Say what quality it seeps at, so the edge can show it.
+        fetched.meta.profile = Some(profile.map_or("none", |(n, _)| n).to_owned());
+        let profile = profile.map(|(_, p)| p);
 
         let out_dir = dir.join("out");
         tokio::fs::create_dir_all(&out_dir).await?;

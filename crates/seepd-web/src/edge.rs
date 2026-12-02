@@ -381,19 +381,12 @@ struct ShelfTemplate {
     view: &'static str,
 }
 
-/// A place on the weather page, with its forecast page to frame.
-struct PlaceView {
-    place: shelf::Place,
-    /// The forecast page itself; empty until one arrives.
-    frame: String,
-}
-
 #[derive(Template)]
 #[template(path = "weather.html")]
 struct WeatherTemplate {
     nav: Nav,
     shelf: &'static ShelfDef,
-    places: Vec<PlaceView>,
+    places: Vec<shelf::Place>,
 }
 
 #[derive(Template)]
@@ -459,6 +452,11 @@ struct ItemTemplate {
     /// `S01E03 · 2026-11-01 · 42 min`.
     facts: String,
     summary: Option<String>,
+    /// How it was made: `video-480p profile`, `Original file`, or empty
+    /// when the hub didn't say. The page script adds the resolution.
+    quality: String,
+    /// Bytes in the file that plays, for the bitrate.
+    main_size: u64,
     main_url: String,
     cover: Option<String>,
     media: Media,
@@ -677,28 +675,6 @@ async fn shelf_page(
     }
     if def.key == "forecasts" {
         let places = shelf::forecast_places(&snap.entries);
-        let config = app.config.clone();
-        let places = tokio::task::spawn_blocking(move || {
-            places
-                .into_iter()
-                .map(|place| {
-                    let frame = match place.latest {
-                        Some(id) => seepd_edge::library_item(&config, id)?
-                            .and_then(|item| {
-                                item.files
-                                    .iter()
-                                    .find(|f| f.role != "cover")
-                                    .or(item.files.first())
-                                    .map(|f| file_url(id, &f.name))
-                            })
-                            .unwrap_or_default(),
-                        None => String::new(),
-                    };
-                    anyhow::Ok(PlaceView { place, frame })
-                })
-                .collect::<anyhow::Result<Vec<_>>>()
-        })
-        .await??;
         let page = WeatherTemplate {
             nav,
             shelf: def,
@@ -742,6 +718,15 @@ fn clock(secs: f64) -> String {
     }
 }
 
+/// What the hub did to a file, in words, from its profile name.
+fn quality_label(profile: Option<&str>) -> String {
+    match profile {
+        None | Some("") => String::new(),
+        Some("none" | "original") => "Original file".to_owned(),
+        Some(p) => format!("{p} profile"),
+    }
+}
+
 async fn item_page(State(app): State<App>, Path(id): Path<i64>) -> Result<Response, Error> {
     let config = app.config.clone();
     let (item, prefs, auto_delete) = tokio::task::spawn_blocking(move || {
@@ -772,6 +757,7 @@ async fn item_page(State(app): State<App>, Path(id): Path<i64>) -> Result<Respon
         .iter()
         .find(|f| f.role != "cover")
         .or(item.files.first());
+    let main_size = main.map_or(0, |f| f.size);
     let (main_url, media) = main.map_or_else(
         || (String::new(), Media::Other),
         |f| (file_url(id, &f.name), media_of(&f.name)),
@@ -827,6 +813,8 @@ async fn item_page(State(app): State<App>, Path(id): Path<i64>) -> Result<Respon
             .unwrap_or_default(),
         facts: facts.join(" · "),
         summary: entry.meta.summary.clone(),
+        quality: quality_label(entry.meta.profile.as_deref()),
+        main_size,
         main_url,
         cover: entry.cover.as_deref().map(|c| file_url(id, c)),
         playable: matches!(media, Media::Video | Media::Audio),

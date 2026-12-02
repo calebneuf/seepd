@@ -32,6 +32,13 @@
     <div class="overlay" hidden></div>
   </div>
 
+  {% if playable %}
+  <p class="quality" id="quality" data-size="{{ main_size }}"{% if quality.is_empty() %} hidden{% endif %}>
+    <span class="quality-k">Quality</span>
+    <span data-quality-text data-profile="{{ quality }}">{{ quality }}</span>
+  </p>
+  {% endif %}
+
   {% if playable && !is_video %}
   <div class="deck" aria-label="Player controls">
     <button type="button" data-skip="-{{ prefs.skip_back }}" title="Back {{ prefs.skip_back }} seconds (J)">

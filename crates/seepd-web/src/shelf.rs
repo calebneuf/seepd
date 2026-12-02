@@ -357,6 +357,9 @@ pub struct Place {
     pub latest: Option<i64>,
     /// `Updated 2026-12-02`, or arrival progress.
     pub updated: String,
+    /// The newest forecast at a glance (`-3° Clear · today -10° to 4°`),
+    /// from hubs that send one.
+    pub summary: Option<String>,
     /// Earlier forecasts kept for this place.
     pub older: usize,
     /// The list of all forecasts for this place.
@@ -387,6 +390,7 @@ pub fn forecast_places(entries: &[LibEntry]) -> Vec<Place> {
             Place {
                 all_href: series_url("forecasts", &name),
                 latest: newest.map(|e| e.id),
+                summary: newest.and_then(|e| e.meta.summary.clone()),
                 updated,
                 older: here.saturating_sub(1),
                 name,

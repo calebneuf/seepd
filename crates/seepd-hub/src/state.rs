@@ -311,6 +311,7 @@ impl Hub {
             meta = ItemMeta {
                 summary: meta.summary.take(),
                 duration_secs: meta.duration_secs,
+                profile: meta.profile.take(),
                 ..guessed
             };
         }
