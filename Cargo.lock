@@ -3359,7 +3359,7 @@ dependencies = [
 
 [[package]]
 name = "seepd"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -3380,7 +3380,7 @@ dependencies = [
 
 [[package]]
 name = "seepd-core"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -3390,7 +3390,7 @@ dependencies = [
 
 [[package]]
 name = "seepd-db"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -3399,7 +3399,7 @@ dependencies = [
 
 [[package]]
 name = "seepd-edge"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "anyhow",
  "futures-lite",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "seepd-hub"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -3438,7 +3438,7 @@ dependencies = [
 
 [[package]]
 name = "seepd-link"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "anyhow",
  "data-encoding",
@@ -3454,7 +3454,7 @@ dependencies = [
 
 [[package]]
 name = "seepd-modules"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -3473,7 +3473,7 @@ dependencies = [
 
 [[package]]
 name = "seepd-web"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "anyhow",
  "argon2",
