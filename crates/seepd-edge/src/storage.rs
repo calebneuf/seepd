@@ -117,6 +117,27 @@ pub fn sweep(config: &Config) -> Result<usize> {
             deleted += usize::from(delete_item(config, id)?);
         }
     }
+    // Forecasts and digests go stale: keep only the newest of each.
+    let mut stmt = db.prepare(
+        "SELECT i.id FROM items i
+         WHERE i.state = 'complete' AND i.pinned = 0
+           AND json_extract(i.metadata, '$.latest_only') = 1
+           AND EXISTS (SELECT 1 FROM items j
+                       WHERE j.state = 'complete' AND j.id > i.id
+                         AND json_extract(j.metadata, '$.latest_only') = 1
+                         AND json_extract(j.metadata, '$.collection')
+                             IS json_extract(i.metadata, '$.collection')
+                         AND json_extract(j.metadata, '$.series')
+                             IS json_extract(i.metadata, '$.series'))",
+    )?;
+    let stale: Vec<i64> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    drop(stmt);
+    for id in stale {
+        deleted += usize::from(delete_item(config, id)?);
+    }
+
     // Folders a player held open when they were deleted.
     let mut stmt = db.prepare("SELECT id FROM items WHERE state = 'evicted'")?;
     let evicted: Vec<i64> = stmt

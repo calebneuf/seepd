@@ -115,6 +115,7 @@ impl Podcast {
             meta.collection = Some("podcasts".into());
         }
         Ok(Fetched {
+            parts: Vec::new(),
             path,
             title,
             kind: Some("audio".into()),

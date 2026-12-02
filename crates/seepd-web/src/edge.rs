@@ -44,6 +44,113 @@ impl FromRef<App> for Arc<Config> {
 const STYLE: &str = include_str!("../assets/style.css");
 const SCRIPT: &str = include_str!("../assets/app.js");
 const PLAYER: &str = include_str!("../assets/player.js");
+const MAP: &str = include_str!("../assets/map.js");
+
+/// The map viewer's files, built in so maps need no internet.
+const VENDOR: &[(&str, &str, &str)] = &[
+    (
+        "maplibre-gl.js",
+        include_str!("../assets/vendor/maplibre-gl.js"),
+        "text/javascript",
+    ),
+    (
+        "maplibre-gl.css",
+        include_str!("../assets/vendor/maplibre-gl.css"),
+        "text/css",
+    ),
+    (
+        "pmtiles.js",
+        include_str!("../assets/vendor/pmtiles.js"),
+        "text/javascript",
+    ),
+    (
+        "basemaps.js",
+        include_str!("../assets/vendor/basemaps.js"),
+        "text/javascript",
+    ),
+];
+
+/// Glyphs for map labels: (font stack, range, bytes). Latin and common
+/// punctuation; other ranges come back empty (labels in other scripts
+/// don't draw, the map still does).
+const FONTS: &[(&str, &str, &[u8])] = &[
+    (
+        "Noto Sans Regular",
+        "0-255",
+        include_bytes!("../assets/fonts/Noto Sans Regular/0-255.pbf"),
+    ),
+    (
+        "Noto Sans Regular",
+        "256-511",
+        include_bytes!("../assets/fonts/Noto Sans Regular/256-511.pbf"),
+    ),
+    (
+        "Noto Sans Regular",
+        "8192-8447",
+        include_bytes!("../assets/fonts/Noto Sans Regular/8192-8447.pbf"),
+    ),
+    (
+        "Noto Sans Medium",
+        "0-255",
+        include_bytes!("../assets/fonts/Noto Sans Medium/0-255.pbf"),
+    ),
+    (
+        "Noto Sans Medium",
+        "256-511",
+        include_bytes!("../assets/fonts/Noto Sans Medium/256-511.pbf"),
+    ),
+    (
+        "Noto Sans Medium",
+        "8192-8447",
+        include_bytes!("../assets/fonts/Noto Sans Medium/8192-8447.pbf"),
+    ),
+    (
+        "Noto Sans Italic",
+        "0-255",
+        include_bytes!("../assets/fonts/Noto Sans Italic/0-255.pbf"),
+    ),
+    (
+        "Noto Sans Italic",
+        "256-511",
+        include_bytes!("../assets/fonts/Noto Sans Italic/256-511.pbf"),
+    ),
+    (
+        "Noto Sans Italic",
+        "8192-8447",
+        include_bytes!("../assets/fonts/Noto Sans Italic/8192-8447.pbf"),
+    ),
+];
+
+async fn vendor(Path(name): Path<String>) -> Response {
+    match VENDOR.iter().find(|(n, _, _)| *n == name) {
+        Some((_, body, kind)) => (
+            [
+                (header::CONTENT_TYPE, *kind),
+                // Fixed per build: cache for a day.
+                (header::CACHE_CONTROL, "max-age=86400"),
+            ],
+            *body,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn font(Path((stack, range)): Path<(String, String)>) -> Response {
+    let range = range.trim_end_matches(".pbf");
+    let body: &'static [u8] = FONTS
+        .iter()
+        .find(|(s, r, _)| *s == stack && *r == range)
+        .map_or(&[], |(_, _, b)| *b);
+    (
+        [
+            (header::CONTENT_TYPE, "application/x-protobuf"),
+            (header::CACHE_CONTROL, "max-age=86400"),
+        ],
+        body,
+    )
+        .into_response()
+}
 
 /// Most entries one browse asks the hub for. Big enough for a whole Plex
 /// library A to Z in most homes; search narrows the rest.
@@ -97,6 +204,9 @@ pub fn router_with_link(config: Config, link: HubLink) -> Router {
             "/static/player.js",
             get(|| asset(PLAYER, "text/javascript")),
         )
+        .route("/static/map.js", get(|| asset(MAP, "text/javascript")))
+        .route("/static/vendor/{name}", get(vendor))
+        .route("/static/fonts/{stack}/{range}", get(font))
         .layer(middleware::from_fn_with_state(app.clone(), gate))
         .with_state(app)
 }
@@ -336,6 +446,8 @@ struct ItemTemplate {
     /// Video or audio: show the player controls.
     playable: bool,
     is_video: bool,
+    /// Load the map viewer.
+    is_map: bool,
     files: Vec<FileView>,
     resume_at: f64,
     resume_label: String,
@@ -657,6 +769,7 @@ async fn item_page(State(app): State<App>, Path(id): Path<i64>) -> Result<Respon
         cover: entry.cover.as_deref().map(|c| file_url(id, c)),
         playable: matches!(media, Media::Video | Media::Audio),
         is_video: media == Media::Video,
+        is_map: media == Media::Map,
         media,
         files,
         resume_label: clock(resume_at),
@@ -693,11 +806,25 @@ async fn file(
     }) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
+    let is_page = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
     let response = ServeFile::new(path)
         .oneshot(request)
         .await
         .map_err(|e| Error(anyhow::anyhow!("serving file: {e}")))?;
-    Ok(response.into_response())
+    let mut response = response.into_response();
+    if is_page {
+        // Pages come from the hub: show them, never run them, even when
+        // opened directly rather than in the sandboxed frame.
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            header::HeaderValue::from_static(
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:",
+            ),
+        );
+    }
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -841,6 +968,22 @@ fn module_icon(kind: &str) -> &'static str {
             r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
             r#"<path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg>"#
         ),
+        "audiobookshelf" => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M4 15v-3a8 8 0 0 1 16 0v3M4 15h3v5H4zM17 15h3v5h-3z"/></svg>"#
+        ),
+        "forecast" => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.6 1.6A3.3 3.3 0 0 0 7 18z"/></svg>"#
+        ),
+        "frigate" => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M3 8h4l2-3h6l2 3h4v11H3zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/></svg>"#
+        ),
+        "maps" => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14"/></svg>"#
+        ),
         "folder" => concat!(
             r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
             r#"<path d="M3 6h7l2 2h9v11H3z"/></svg>"#
@@ -882,6 +1025,22 @@ fn describe_kind(m: &ModuleInfo) -> (String, Vec<(&'static str, String)>) {
         "folder" => (
             "A folder on the hub".into(),
             vec![("Everything", String::new())],
+        ),
+        "audiobookshelf" => (
+            "Your Audiobookshelf server".into(),
+            vec![("Libraries", String::new())],
+        ),
+        "forecast" => (
+            "Weather forecasts (Open-Meteo)".into(),
+            vec![("Places", String::new())],
+        ),
+        "maps" => (
+            "Offline maps (OpenStreetMap)".into(),
+            vec![("Regions", String::new())],
+        ),
+        "frigate" => (
+            "Your Frigate cameras".into(),
+            vec![("Digest and clips", String::new())],
         ),
         _ => (
             format!("{} module", m.kind),
@@ -1035,9 +1194,11 @@ async fn get_module(
         .as_ref()
         .filter(|l| l.is_fresh(snap.status.now));
     let rate_bps = link_stats
+        // The recent average while transferring; the cap when there is
+        // none yet. The instant rate sinks toward zero when idle.
         .map(|l| {
-            if l.throughput_bps > 0 {
-                l.throughput_bps
+            if l.average_bps > 0 {
+                l.average_bps
             } else {
                 l.ceiling_bps
             }

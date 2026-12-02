@@ -11,6 +11,7 @@ publish.workspace = true
 seepd-core.workspace = true
 
 anyhow.workspace = true
+data-encoding.workspace = true
 jiff.workspace = true
 reqwest = { workspace = true, features = ["query", "rustls-no-provider"] }
 roxmltree.workspace = true

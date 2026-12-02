@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 pub use library::{LibEntry, Playback, library, pending_watch_sync, save_progress, set_watched};
 pub use names::safe_file_name;
 pub use requests::{
-    HubLink, NewRequest, Queued, RequestStatus, cached_browse, cached_catalog, forget_request,
-    forget_settled_requests, queue, requests, retry_request,
+    ArrivedItem, HubLink, NewRequest, Queued, RequestStatus, cached_browse, cached_catalog,
+    forget_request, forget_settled_requests, queue, requests, retry_request,
 };
 pub use storage::{
     StorageSummary, delete_item, delete_watched_after, delete_watched_now,
@@ -44,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_library.sql"),
     include_str!("../migrations/0003_storage.sql"),
     include_str!("../migrations/0004_watch_sync.sql"),
+    include_str!("../migrations/0005_item_task.sql"),
 ];
 
 /// How often the blob store drops bytes of items that have finished (they

@@ -129,6 +129,7 @@ impl TubeArchivist {
         }
         .with_summary(http::str_of(video, "description").as_deref());
         Ok(Fetched {
+            parts: Vec::new(),
             path,
             title: entry.title,
             kind: Some("video".into()),

@@ -190,6 +190,7 @@ impl Plex {
             None => None,
         };
         Ok(Fetched {
+            parts: Vec::new(),
             path,
             title: entry.title,
             kind: Some(entry.kind),

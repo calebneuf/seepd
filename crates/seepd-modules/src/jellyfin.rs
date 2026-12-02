@@ -158,6 +158,7 @@ impl Jellyfin {
         )
         .await;
         Ok(Fetched {
+            parts: Vec::new(),
             path,
             title: entry.title,
             kind: Some(entry.kind),

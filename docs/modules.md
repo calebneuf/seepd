@@ -62,6 +62,41 @@ path = "/watch"                     # as the hub sees it (inside the container)
 profile = "video-480p"
 
 [[hub.module]]
+name = "books"
+kind = "audiobookshelf"
+url = "http://192.168.1.10:13378"
+token = "env:ABS_TOKEN"             # Settings → Users → you → API token
+profile = "audio-speech"            # ~13 MB per hour
+sync_watched = true                 # optional: finished on the edge = finished there
+
+[[hub.module]]
+name = "weather"
+kind = "forecast"                   # Open-Meteo, open data, no key
+units = "imperial"                  # or "metric" (default)
+refresh = "6h"                      # fresh forecasts on their own; "0s" = only on request
+places = [
+  { name = "Moab", lat = 38.573, lon = -109.549 },
+  { name = "Home", lat = 40.76, lon = -111.89 },
+]
+
+[[hub.module]]
+name = "maps"
+kind = "maps"                       # needs go-pmtiles; the Docker image has it
+regions = [
+  { name = "Utah", bbox = [-114.05, 37.0, -109.04, 42.0], maxzoom = 12 },
+  { name = "Moab", bbox = [-109.7, 38.45, -109.4, 38.7], maxzoom = 15 },
+]
+
+[[hub.module]]
+name = "cams"
+kind = "frigate"
+url = "http://192.168.1.10:5000"    # Frigate's internal API port
+days = 2                            # digest covers this many days
+cameras = ["front_door"]            # optional; default all
+labels = ["person", "car"]          # optional; default all
+refresh = "6h"
+
+[[hub.module]]
 name = "mytool"
 kind = "exec"
 command = ["/config/tools/my-adapter", "--some-flag"]
@@ -93,6 +128,10 @@ Folder IDs per module:
 | `tubearchivist` | text filter on title/channel; `channels`; `channel:<id>` |
 | `podcast` | text filter; `feeds`; `feed:<n>`; any feed URL |
 | `folder` | text filter on the path |
+| `audiobookshelf` | book libraries; `library:<id>`; text search |
+| `forecast` | the configured places; fetch a name or `lat,lon` |
+| `maps` | the configured regions; fetch a name or `bbox:w,s,e,n[,maxzoom]` |
+| `frigate` | `digest` (a page of the last `days`), then events with clips; text filter |
 | `exec` | whatever the adapter supports |
 
 A task that was running when the hub stopped is marked failed on the next
@@ -110,6 +149,26 @@ Movies, TV shows, Socials, Podcasts, Music. Files with no metadata are
 guessed from their name: `Show.Name.S01E02.Title.mkv` is an episode,
 `Film Name (1999).mkv` is a movie.
 
+## Books, forecasts, maps, cameras
+
+- **Audiobookshelf**: a book made of several files is joined into one by
+  the hub (with ffmpeg), so it plays as one item with one resume point. It
+  shelves under Audiobooks, by series or author.
+- **Forecasts**: one small page per place (a few kB, no scripts): now, 48
+  hours, and 7 days. The hub makes fresh ones every `refresh`; the edge
+  keeps only the newest per place, under Weather. Data © Open-Meteo.com
+  (CC BY 4.0).
+- **Maps**: the hub cuts the region out of the newest daily Protomaps
+  build of OpenStreetMap, fetching only the tiles inside it. The edge page
+  shows it as a zoomable map that needs no internet. Size grows about 4x
+  per zoom level: a state at zoom 12 is a few hundred MB, a town at 15 a
+  few tens. Map data © OpenStreetMap contributors (ODbL).
+- **Frigate**: the digest is one page with every event of the last `days`
+  (snapshot, camera, label, zones, time), grouped by day. A fresh one comes
+  every `refresh` and replaces the last. Clips can be queued one by one
+  under Get more. Use Frigate's internal port (5000); add `token` if it sits
+  behind an authenticating proxy.
+
 ## Watched status
 
 With `sync_watched = true` on a `plex`, `jellyfin`, or `tubearchivist`
@@ -123,6 +182,7 @@ it's the only thing seepd ever changes on those servers.
 - Jellyfin: played/unplayed for `user` (or the first administrator).
 - TubeArchivist: watched/unwatched, which also lets its "delete watched
   videos after N days" setting clean up videos watched in the van.
+- Audiobookshelf: finished/not finished for the token's user.
 
 ## Profiles
 

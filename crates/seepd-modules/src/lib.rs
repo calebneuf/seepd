@@ -19,10 +19,14 @@
 //! user runs or to open standards. Anything platform-specific plugs in
 //! through `exec`, maintained outside this repository.
 
+mod audiobookshelf;
 mod exec;
 mod folder;
+mod forecast;
+mod frigate;
 mod http;
 mod jellyfin;
+mod maps;
 mod plex;
 mod podcast;
 mod tubearchivist;
@@ -38,8 +42,11 @@ use seepd_core::{ItemMeta, ModuleConfig, api::ModuleInfo};
 /// publish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fetched {
-    /// The file.
+    /// The file (the first part, when there are several).
     pub path: PathBuf,
+    /// Further parts to join after `path`, in order (an audiobook's
+    /// chapters, say). The hub joins them into one file.
+    pub parts: Vec<PathBuf>,
     /// Title for the item.
     pub title: String,
     /// Item kind, when the module knows better than the file extension.
@@ -70,6 +77,14 @@ pub enum Module {
     TubeArchivist(tubearchivist::TubeArchivist),
     /// See [`ModuleConfig::Exec`].
     Exec(exec::Exec),
+    /// See [`ModuleConfig::Audiobookshelf`].
+    Audiobookshelf(audiobookshelf::Audiobookshelf),
+    /// See [`ModuleConfig::Forecast`].
+    Forecast(forecast::Forecast),
+    /// See [`ModuleConfig::Maps`].
+    Maps(maps::Maps),
+    /// See [`ModuleConfig::Frigate`].
+    Frigate(frigate::Frigate),
 }
 
 impl Module {
@@ -84,6 +99,12 @@ impl Module {
                 Self::TubeArchivist(tubearchivist::TubeArchivist::new(c)?)
             }
             ModuleConfig::Exec(c) => Self::Exec(exec::Exec::new(c)?),
+            ModuleConfig::Audiobookshelf(c) => {
+                Self::Audiobookshelf(audiobookshelf::Audiobookshelf::new(c)?)
+            }
+            ModuleConfig::Forecast(c) => Self::Forecast(forecast::Forecast::new(c)?),
+            ModuleConfig::Maps(c) => Self::Maps(maps::Maps::new(c)?),
+            ModuleConfig::Frigate(c) => Self::Frigate(frigate::Frigate::new(c)?),
         })
     }
 
@@ -98,9 +119,24 @@ impl Module {
             Self::Plex(m) => m.list(query, limit).await?,
             Self::TubeArchivist(m) => m.list(query, limit).await?,
             Self::Exec(m) => m.list(query, limit).await?,
+            Self::Audiobookshelf(m) => m.list(query, limit).await?,
+            Self::Forecast(m) => m.list(query, limit).await?,
+            Self::Maps(m) => m.list(query, limit).await?,
+            Self::Frigate(m) => m.list(query, limit).await?,
         };
         entries.truncate(limit);
         Ok(entries)
+    }
+
+    /// Every entry ID the hub should refetch on a schedule (forecast
+    /// places); empty for other modules.
+    #[must_use]
+    pub fn scheduled_ids(&self) -> Vec<String> {
+        match self {
+            Self::Forecast(m) => m.all_ids(),
+            Self::Frigate(m) => m.digest_ids(),
+            _ => Vec::new(),
+        }
     }
 
     /// Marks entry `id` watched (or not) on the source. Returns `false` for
@@ -110,7 +146,13 @@ impl Module {
             Self::Plex(m) => m.set_watched(id, watched).await.map(|()| true),
             Self::Jellyfin(m) => m.set_watched(id, watched).await.map(|()| true),
             Self::TubeArchivist(m) => m.set_watched(id, watched).await.map(|()| true),
-            Self::Folder(_) | Self::Podcast(_) | Self::Exec(_) => Ok(false),
+            Self::Audiobookshelf(m) => m.set_watched(id, watched).await.map(|()| true),
+            Self::Folder(_)
+            | Self::Podcast(_)
+            | Self::Exec(_)
+            | Self::Forecast(_)
+            | Self::Maps(_)
+            | Self::Frigate(_) => Ok(false),
         }
     }
 
@@ -127,6 +169,10 @@ impl Module {
             Self::Plex(m) => m.fetch(id, dir).await,
             Self::TubeArchivist(m) => m.fetch(id, dir).await,
             Self::Exec(m) => m.fetch(id, dir).await,
+            Self::Audiobookshelf(m) => m.fetch(id, dir).await,
+            Self::Forecast(m) => m.fetch(id, dir).await,
+            Self::Maps(m) => m.fetch(id, dir).await,
+            Self::Frigate(m) => m.fetch(id, dir).await,
         }
     }
 }
@@ -164,6 +210,11 @@ impl Registry {
             .iter()
             .find(|(c, _)| c.name() == name)
             .map(|(c, m)| (c, m))
+    }
+
+    /// Every module with its config, in config order.
+    pub fn all(&self) -> impl Iterator<Item = (&ModuleConfig, &Module)> {
+        self.modules.iter().map(|(c, m)| (c, m))
     }
 
     /// Summaries of every module, in config order.

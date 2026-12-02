@@ -288,9 +288,16 @@ impl Edge {
         let tx = db.transaction()?;
         for m in manifests {
             tx.execute(
-                "INSERT INTO items (hub_item_id, title, kind, metadata) VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO items (hub_item_id, title, kind, metadata, hub_task_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT (hub_item_id) DO NOTHING",
-                params![m.item_id, m.title, m.kind, serde_json::to_string(&m.meta)?],
+                params![
+                    m.item_id,
+                    m.title,
+                    m.kind,
+                    serde_json::to_string(&m.meta)?,
+                    m.task_id
+                ],
             )?;
             let item_id: i64 = tx.query_row(
                 "SELECT id FROM items WHERE hub_item_id = ?1",

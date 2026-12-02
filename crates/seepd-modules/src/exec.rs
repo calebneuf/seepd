@@ -109,6 +109,7 @@ impl Exec {
             _ => None,
         };
         Ok(Fetched {
+            parts: Vec::new(),
             path,
             title,
             kind: reply.kind,

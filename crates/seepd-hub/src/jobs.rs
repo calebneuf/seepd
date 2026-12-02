@@ -81,6 +81,37 @@ impl Jobs {
         Ok(())
     }
 
+    /// Starts a timer per module that refetches on its own (forecasts):
+    /// every place right away, then every `refresh`.
+    pub fn start_refreshers(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
+        let mut out = Vec::new();
+        for (cfg, module) in self.modules.all() {
+            let Some(every) = cfg.refresh() else { continue };
+            let ids = module.scheduled_ids();
+            if ids.is_empty() {
+                continue;
+            }
+            let jobs = self.clone();
+            let spec = TaskSpec {
+                module: cfg.name().to_owned(),
+                args: ids,
+                profile: None,
+                priority: seepd_core::Priority::default(),
+                budget: None,
+            };
+            out.push(tokio::spawn(async move {
+                loop {
+                    match jobs.submit(&spec) {
+                        Ok(ids) => tracing::info!(module = %spec.module, tasks = ids.len(), "scheduled refresh"),
+                        Err(e) => tracing::warn!(module = %spec.module, "scheduled refresh failed: {e:#}"),
+                    }
+                    tokio::time::sleep(every).await;
+                }
+            }));
+        }
+        out
+    }
+
     /// Modules and profiles, for edges choosing what to fetch.
     pub fn catalog(&self) -> Catalog {
         Catalog {
@@ -199,6 +230,47 @@ impl Jobs {
         tracing::info!(task_id, module, item, "fetching");
         let fetched = m.fetch(item, dir).await?;
 
+        let out_dir = dir.join("out");
+        tokio::fs::create_dir_all(&out_dir).await?;
+
+        // Several parts (an audiobook's chapters): join them into one file,
+        // shrinking on the way if there is a profile.
+        if !fetched.parts.is_empty() {
+            let mut inputs = vec![fetched.path.clone()];
+            inputs.extend(fetched.parts.iter().cloned());
+            self.hub.set_task_state(task_id, "transforming", None)?;
+            let (args, ext, kind): (&[String], String, Option<&str>) = match profile {
+                Some(p) => (&p.ffmpeg, p.ext.clone(), Some(&p.kind)),
+                None => (
+                    &[],
+                    fetched
+                        .path
+                        .extension()
+                        .map_or_else(|| "mka".to_owned(), |e| e.to_string_lossy().into_owned()),
+                    fetched.kind.as_deref(),
+                ),
+            };
+            let out = out_dir.join(format!(
+                "{}.{ext}",
+                seepd_modules::safe_file_name(&fetched.title)
+            ));
+            tracing::info!(task_id, parts = inputs.len(), out = %out.display(), "joining parts");
+            join(&self.ffmpeg, &inputs, dir, args, &out).await?;
+            self.hub
+                .publish(
+                    task_id,
+                    Publish {
+                        path: &out,
+                        title: &fetched.title,
+                        kind,
+                        meta: fetched.meta.clone(),
+                        cover: fetched.cover.as_deref(),
+                    },
+                )
+                .await?;
+            return Ok(());
+        }
+
         let Some(profile) = profile else {
             self.hub
                 .publish(
@@ -215,8 +287,6 @@ impl Jobs {
             return Ok(());
         };
         self.hub.set_task_state(task_id, "transforming", None)?;
-        let out_dir = dir.join("out");
-        tokio::fs::create_dir_all(&out_dir).await?;
         let out = out_dir.join(format!(
             "{}.{}",
             seepd_modules::safe_file_name(&fetched.title),
@@ -246,12 +316,62 @@ impl Jobs {
     }
 }
 
+/// Joins `parts` in order into `out` with ffmpeg's concat demuxer, applying
+/// `args` (a profile's options, or none to copy the streams as they are).
+pub async fn join(
+    ffmpeg: &Path,
+    parts: &[PathBuf],
+    dir: &Path,
+    args: &[String],
+    out: &Path,
+) -> Result<()> {
+    // One `file '<path>'` line per part. Forward slashes work everywhere;
+    // a quote inside a path is written as '\'' (close, escaped, reopen).
+    let mut list = String::new();
+    for p in parts {
+        let path = std::path::absolute(p)?;
+        let path = path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('\'', r"'\''");
+        list.push_str(&format!("file '{path}'\n"));
+    }
+    let list_path = dir.join("parts.txt");
+    tokio::fs::write(&list_path, list).await?;
+    let copy = [
+        "-map".to_owned(),
+        "0:a".to_owned(),
+        "-c".to_owned(),
+        "copy".to_owned(),
+    ];
+    let args: &[String] = if args.is_empty() { &copy } else { args };
+    let inputs = [
+        "-f".into(),
+        "concat".into(),
+        "-safe".into(),
+        "0".into(),
+        "-i".into(),
+        list_path.into_os_string(),
+    ];
+    run_ffmpeg(ffmpeg, &inputs, args, out).await
+}
+
 /// Runs ffmpeg: `-i input <profile args> output`.
 pub async fn transform(ffmpeg: &Path, input: &Path, profile: &Profile, out: &Path) -> Result<()> {
+    let inputs = ["-i".into(), input.as_os_str().to_owned()];
+    run_ffmpeg(ffmpeg, &inputs, &profile.ffmpeg, out).await
+}
+
+async fn run_ffmpeg(
+    ffmpeg: &Path,
+    inputs: &[std::ffi::OsString],
+    args: &[String],
+    out: &Path,
+) -> Result<()> {
     let child = tokio::process::Command::new(ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-i"])
-        .arg(input)
-        .args(&profile.ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+        .args(inputs)
+        .args(args)
         .arg(out)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

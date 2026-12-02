@@ -46,6 +46,7 @@ pub struct RunningHub {
     router: iroh::protocol::Router,
     api_stop: oneshot::Sender<()>,
     api_task: JoinHandle<std::io::Result<()>>,
+    refreshers: Vec<JoinHandle<()>>,
 }
 
 impl RunningHub {
@@ -67,6 +68,7 @@ impl RunningHub {
 
         let state = Arc::new(Hub::new(db, store.clone(), endpoint.clone())?);
         let jobs = Arc::new(Jobs::new(state.clone(), modules, config, dir.join("work"))?);
+        let refreshers = jobs.start_refreshers();
         let blobs = BlobsProtocol::new(&store, Some(blob_events::blob_events(state.clone())));
         let router = iroh::protocol::Router::builder(endpoint)
             .accept(BLOBS_ALPN, blobs)
@@ -100,11 +102,15 @@ impl RunningHub {
             router,
             api_stop,
             api_task,
+            refreshers,
         })
     }
 
     /// Stops serving and flushes storage.
     pub async fn shutdown(self) -> Result<()> {
+        for r in &self.refreshers {
+            r.abort();
+        }
         self.api_stop.send(()).ok();
         self.api_task.await??;
         // Also shuts down the blob store (BlobsProtocol::shutdown).
@@ -372,6 +378,48 @@ mod tests {
             }
             hub.shutdown().await.unwrap();
         }
+    }
+
+    /// Needs ffmpeg on PATH; skipped otherwise.
+    #[tokio::test]
+    async fn joins_parts_into_one_file() {
+        let has_ffmpeg = std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_ffmpeg {
+            eprintln!("skipping: ffmpeg not on PATH");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut parts = Vec::new();
+        for (i, name) in ["it's one.wav", "two.wav"].iter().enumerate() {
+            let p = dir.path().join(name);
+            let made = std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+                .arg(format!("sine=frequency={}:duration=1", 300 + i * 100))
+                .arg(&p)
+                .status()
+                .unwrap();
+            assert!(made.success());
+            parts.push(p);
+        }
+        let one = std::fs::metadata(&parts[0]).unwrap().len();
+        let out = dir.path().join("joined.wav");
+        crate::jobs::join(
+            std::path::Path::new("ffmpeg"),
+            &parts,
+            dir.path(),
+            &[],
+            &out,
+        )
+        .await
+        .unwrap();
+        let joined = std::fs::metadata(&out).unwrap().len();
+        assert!(
+            joined > one * 3 / 2,
+            "{joined} vs {one}: both parts are in it"
+        );
     }
 
     /// Needs ffmpeg with libopus on PATH; skipped otherwise.

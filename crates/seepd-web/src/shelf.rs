@@ -55,6 +55,13 @@ pub const SHELVES: &[ShelfDef] = &[
         icon: "M3 6h13v12H3zM16 10l5-3v10l-5-3",
     },
     ShelfDef {
+        key: "books",
+        label: "Audiobooks",
+        grouped: true,
+        shape: "square",
+        icon: "M4 15v-3a8 8 0 0 1 16 0v3M4 15h3v5H4zM17 15h3v5h-3z",
+    },
+    ShelfDef {
         key: "podcasts",
         label: "Podcasts",
         grouped: true,
@@ -74,6 +81,27 @@ pub const SHELVES: &[ShelfDef] = &[
         grouped: false,
         shape: "square",
         icon: "M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2",
+    },
+    ShelfDef {
+        key: "forecasts",
+        label: "Weather",
+        grouped: false,
+        shape: "wide",
+        icon: "M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.6 1.6A3.3 3.3 0 0 0 7 18z",
+    },
+    ShelfDef {
+        key: "cameras",
+        label: "Cameras",
+        grouped: true,
+        shape: "wide",
+        icon: "M3 8h4l2-3h6l2 3h4v11H3zM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z",
+    },
+    ShelfDef {
+        key: "maps",
+        label: "Maps",
+        grouped: false,
+        shape: "wide",
+        icon: "M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14",
     },
     ShelfDef {
         key: "files",
@@ -198,6 +226,13 @@ pub fn human_duration(secs: u64) -> String {
 /// `S01E03`, `E03`, or empty.
 #[must_use]
 pub fn episode_code(e: &LibEntry) -> String {
+    if shelf_of(e) == "books" {
+        return e
+            .meta
+            .episode
+            .map(|n| format!("Book {n}"))
+            .unwrap_or_default();
+    }
     match (e.meta.season, e.meta.episode) {
         (Some(s), Some(n)) => format!("S{s:02}E{n:02}"),
         (None, Some(n)) => format!("E{n:02}"),
@@ -255,6 +290,8 @@ pub fn item_card(e: &LibEntry, now: i64, with_series: bool) -> Card {
         }
         if let Some(d) = e.meta.duration_secs {
             sub.push(human_duration(d));
+        } else if let Some(date) = e.meta.date.as_ref().filter(|_| sub.is_empty()) {
+            sub.push(format!("Updated {date}"));
         } else if sub.is_empty() {
             sub.push(ByteSize(e.size).human());
         }
@@ -338,6 +375,7 @@ pub fn shelf_cards(entries: &[LibEntry], shelf: &ShelfDef, now: i64) -> Vec<Card
                 .or_else(|| list.iter().find_map(|e| cover_url(e)));
             let noun = match shelf.key {
                 "music" => ("track", "tracks"),
+                "books" => ("book", "books"),
                 "socials" => ("video", "videos"),
                 _ => ("episode", "episodes"),
             };
@@ -440,7 +478,7 @@ pub fn series_view(entries: &[LibEntry], shelf: &ShelfDef, name: &str) -> Option
     let groups = by_series(entries, shelf.key);
     let list = groups.get(name)?;
     // Channels and feeds read newest first; shows and albums in order.
-    let newest_first = matches!(shelf.key, "socials" | "podcasts");
+    let newest_first = matches!(shelf.key, "socials" | "podcasts" | "cameras");
     let row = |e: &LibEntry| {
         let watched = e.playback.as_ref().is_some_and(|p| p.finished);
         let meta = match arriving_badge(e) {
@@ -640,7 +678,11 @@ pub fn continue_watching(entries: &[LibEntry], now: i64) -> Vec<Card> {
 /// The newest arrivals, as cards.
 #[must_use]
 pub fn recently_added(entries: &[LibEntry], now: i64, limit: usize) -> Vec<Card> {
-    let mut done: Vec<&LibEntry> = entries.iter().filter(|e| e.is_complete()).collect();
+    // Forecasts replace each other every few hours: not news.
+    let mut done: Vec<&LibEntry> = entries
+        .iter()
+        .filter(|e| e.is_complete() && shelf_of(e) != "forecasts")
+        .collect();
     done.sort_by_key(|e| std::cmp::Reverse((e.created_at, e.id)));
     done.into_iter()
         .take(limit)

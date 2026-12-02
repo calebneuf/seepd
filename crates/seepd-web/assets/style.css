@@ -1965,6 +1965,38 @@ svg.fill {
   }
 }
 
+/* ---- pages and maps ----------------------------------------------- */
+
+.stage:has(.page-frame),
+.stage:has(.map-view) {
+  background: var(--slate);
+}
+
+.page-frame {
+  display: block;
+  width: 100%;
+  height: 78vh;
+  border: 0;
+  background: var(--basalt);
+}
+
+.page-open {
+  display: block;
+  padding: 0.6rem 1rem;
+  color: var(--tide);
+  font-size: 0.875rem;
+}
+
+.map-view {
+  width: 100%;
+  height: 78vh;
+  min-height: 20rem;
+}
+
+.map-view .maplibregl-ctrl-attrib {
+  font-size: 0.7rem;
+}
+
 /* ---- motion --------------------------------------------------------- */
 
 @media (prefers-reduced-motion: reduce) {

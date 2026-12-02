@@ -465,7 +465,7 @@ impl Hub {
     fn feed_now(&self, after: i64, limit: u32) -> Result<Vec<Manifest>> {
         let db = lock(&self.db);
         let mut items = db.prepare_cached(
-            "SELECT f.cursor, i.id, i.title, i.kind, i.metadata
+            "SELECT f.cursor, i.id, i.title, i.kind, i.metadata, i.task_id
              FROM feed f JOIN items i ON i.id = f.item_id
              WHERE f.cursor > ?1 ORDER BY f.cursor LIMIT ?2",
         )?;
@@ -473,11 +473,18 @@ impl Hub {
             "SELECT role, name, hash, size FROM item_blobs WHERE item_id = ?1 ORDER BY position",
         )?;
         let rows = items.query_map(params![after, limit], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (cursor, item_id, title, kind, meta): (i64, i64, String, String, String) = row?;
+            let (cursor, item_id, title, kind, meta, task_id) = row?;
             let blobs = blobs
                 .query_map(params![item_id], |r| {
                     Ok(BlobRef {
@@ -495,6 +502,7 @@ impl Hub {
                 kind,
                 blobs,
                 meta: serde_json::from_str(&meta).unwrap_or_default(),
+                task_id: Some(task_id),
             });
         }
         Ok(out)

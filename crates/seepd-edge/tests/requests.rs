@@ -148,6 +148,8 @@ async fn picks_from_the_edge_arrive_shelved() {
     })
     .await;
     assert!(done.is_settled());
+    let arrived = done.item.expect("linked to the item it produced");
+    assert_eq!((arrived.id, arrived.state.as_str()), (entry.id, "complete"));
     assert_eq!(seepd_edge::forget_settled_requests(&edge_cfg).unwrap(), 2);
 
     // Playback memory.

@@ -342,6 +342,8 @@ pub struct RequestRow {
     pub id: i64,
     /// Title.
     pub title: String,
+    /// Player link once it has arrived, else empty.
+    pub href: String,
     /// `Plex · Demo Show · video-480p`.
     pub source: String,
     /// Where it is, in words.
@@ -364,16 +366,30 @@ pub fn request_rows(requests: &[RequestStatus], connected: bool) -> Vec<RequestR
     requests
         .iter()
         .map(|r| {
-            let (status, tone) = match (r.state.as_str(), r.hub_state.as_deref()) {
-                ("queued", _) if connected => ("Sending to the hub", "working"),
-                ("queued", _) => ("Waits for the link to the hub", "waiting"),
-                ("refused", _) => ("The hub refused it", "failed"),
-                (_, Some("fetching")) => ("The hub is downloading it", "working"),
-                (_, Some("transforming")) => ("The hub is shrinking it", "working"),
-                (_, Some("ready")) => ("Ready: seeping to you", "done"),
-                (_, Some("failed")) => ("Failed on the hub", "failed"),
-                (_, Some("cancelled")) => ("Cancelled on the hub", "failed"),
-                _ => ("Queued on the hub", "waiting"),
+            // Once the hub has published it, this edge's own copy says
+            // more than the hub's "ready".
+            let here = r.item.as_ref();
+            let (status, tone): (String, &'static str) = match (
+                r.state.as_str(),
+                r.hub_state.as_deref(),
+                here.map(|i| i.state.as_str()),
+            ) {
+                (_, _, Some("complete")) => ("Here".into(), "done"),
+                (_, _, Some("seeping")) => {
+                    let i = here.map_or((0, 0), |i| (i.have, i.size));
+                    (format!("Seeping in, {}%", percent(i.0, i.1)), "working")
+                }
+                (_, _, Some("pending")) => ("Waiting its turn to seep".into(), "waiting"),
+                (_, _, Some("evicted")) => ("Deleted from this edge".into(), "done"),
+                ("queued", _, _) if connected => ("Sending to the hub".into(), "working"),
+                ("queued", _, _) => ("Waits for the link to the hub".into(), "waiting"),
+                ("refused", _, _) => ("The hub refused it".into(), "failed"),
+                (_, Some("fetching"), _) => ("The hub is downloading it".into(), "working"),
+                (_, Some("transforming"), _) => ("The hub is shrinking it".into(), "working"),
+                (_, Some("ready"), _) => ("Ready on the hub, on its way".into(), "working"),
+                (_, Some("failed"), _) => ("Failed on the hub".into(), "failed"),
+                (_, Some("cancelled"), _) => ("Cancelled on the hub".into(), "failed"),
+                _ => ("Queued on the hub".into(), "waiting"),
             };
             let mut source = vec![r.module.clone()];
             source.extend(r.group.clone());
@@ -388,8 +404,12 @@ pub fn request_rows(requests: &[RequestStatus], connected: bool) -> Vec<RequestR
             RequestRow {
                 id: r.id,
                 title: r.title.clone(),
+                href: here
+                    .filter(|i| i.state == "complete")
+                    .map(|i| format!("/items/{}", i.id))
+                    .unwrap_or_default(),
                 source: source.join(" · "),
-                status: status.to_owned(),
+                status,
                 tone,
                 estimate: r
                     .estimate_bytes
@@ -412,6 +432,10 @@ pub enum Media {
     Audio,
     /// `<img>`.
     Image,
+    /// A self-contained page (forecast), shown in a sandboxed frame.
+    Page,
+    /// An offline map region, shown with the map viewer.
+    Map,
     /// Download link only.
     Other,
 }
@@ -423,6 +447,8 @@ pub fn media_of(name: &str) -> Media {
         "video" => Media::Video,
         "audio" => Media::Audio,
         "image" => Media::Image,
+        "page" => Media::Page,
+        "map" => Media::Map,
         _ => Media::Other,
     }
 }
@@ -568,6 +594,7 @@ mod tests {
             error: Some("boom".into()),
             created_at: 0,
             updated_at: 0,
+            item: None,
         };
         let rows = request_rows(
             &[
@@ -587,6 +614,29 @@ mod tests {
         assert_eq!(rows[2].tone, "failed");
         assert!(rows[2].can_retry && rows[2].can_forget);
         assert_eq!(rows[2].error.as_deref(), Some("boom"));
+
+        // The hub's "ready" gives way to this edge's own progress.
+        let mut ready = req("sent", Some("ready"));
+        assert_eq!(
+            request_rows(std::slice::from_ref(&ready), true)[0].status,
+            "Ready on the hub, on its way"
+        );
+        ready.item = Some(seepd_edge::ArrivedItem {
+            id: 7,
+            state: "seeping".into(),
+            size: 200,
+            have: 50,
+        });
+        assert_eq!(
+            request_rows(std::slice::from_ref(&ready), true)[0].status,
+            "Seeping in, 25%"
+        );
+        if let Some(i) = ready.item.as_mut() {
+            i.state = "complete".into();
+        }
+        let row = &request_rows(std::slice::from_ref(&ready), true)[0];
+        assert_eq!((row.status.as_str(), row.tone), ("Here", "done"));
+        assert_eq!(row.href, "/items/7");
     }
 
     #[test]

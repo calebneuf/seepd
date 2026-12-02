@@ -278,6 +278,21 @@ pub struct RequestStatus {
     pub created_at: i64,
     /// Unix time of the last change.
     pub updated_at: i64,
+    /// What it became on this edge, once the hub published it.
+    pub item: Option<ArrivedItem>,
+}
+
+/// The edge's own copy of a requested item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArrivedItem {
+    /// Edge item ID.
+    pub id: i64,
+    /// `pending`, `seeping`, `complete`, or `evicted`.
+    pub state: String,
+    /// Total bytes.
+    pub size: u64,
+    /// Bytes here so far.
+    pub have: u64,
 }
 
 impl RequestStatus {
@@ -318,9 +333,33 @@ pub fn requests(config: &Config, limit: u32) -> Result<Vec<RequestStatus>> {
             error: r.get(11)?,
             created_at: r.get(12)?,
             updated_at: r.get(13)?,
+            item: None,
         })
     })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let mut out: Vec<RequestStatus> = rows.collect::<Result<_, _>>()?;
+    // Match each sent request to the item it produced: by hub task, or by
+    // title for items recorded before hubs said which task made them.
+    let mut find = db.prepare(
+        "SELECT i.id, i.state, coalesce(sum(b.size), 0), coalesce(sum(b.have_bytes), 0)
+         FROM items i LEFT JOIN item_blobs b ON b.item_id = i.id
+         WHERE i.id = (SELECT it.id FROM items it
+                       WHERE it.hub_task_id = ?1 OR (it.hub_task_id IS NULL AND it.title = ?2)
+                       ORDER BY (it.hub_task_id = ?1) DESC, it.id DESC LIMIT 1)
+         GROUP BY i.id",
+    )?;
+    for r in out.iter_mut().filter(|r| r.hub_task_id.is_some()) {
+        r.item = find
+            .query_row(params![r.hub_task_id, r.title], |row| {
+                Ok(ArrivedItem {
+                    id: row.get(0)?,
+                    state: row.get(1)?,
+                    size: u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0),
+                    have: u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                })
+            })
+            .optional()?;
+    }
+    Ok(out)
 }
 
 /// Removes a request that hasn't reached the hub yet, or one that is

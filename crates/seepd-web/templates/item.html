@@ -1,6 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ title }} – seepd{% endblock %}
-{% block head %}<script src="/static/player.js" defer></script>{% endblock %}
+{% block head %}<script src="/static/player.js" defer></script>
+{% if is_map %}<link rel="stylesheet" href="/static/vendor/maplibre-gl.css">
+<script src="/static/vendor/maplibre-gl.js" defer></script>
+<script src="/static/vendor/pmtiles.js" defer></script>
+<script src="/static/vendor/basemaps.js" defer></script>
+<script src="/static/map.js" defer></script>{% endif %}{% endblock %}
 {% block body %}
 <main class="page wide item">
   <a class="back" href="{{ back_href }}">← {{ back_label }}</a>
@@ -16,6 +21,11 @@
     </div>
     {% when Media::Image %}
     <img class="player still" src="{{ main_url }}" alt="{{ title }}">
+    {% when Media::Page %}
+    <iframe class="page-frame" src="{{ main_url }}" sandbox title="{{ title }}"></iframe>
+    <a class="page-open" href="{{ main_url }}" target="_blank" rel="noopener">Open full page</a>
+    {% when Media::Map %}
+    <div class="map-view" id="map" data-src="{{ main_url }}" role="region" aria-label="Map of {{ title }}"></div>
     {% when Media::Other %}
     <p class="hint">This is a file to download, not something to play here.</p>
     {% endmatch %}

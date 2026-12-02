@@ -7,7 +7,7 @@
   <ul>
     {% for r in rows %}
     <li class="req" data-tone="{{ r.tone }}">
-      <span class="title">{{ r.title }}</span>
+      {% if r.href.is_empty() %}<span class="title">{{ r.title }}</span>{% else %}<a class="title" href="{{ r.href }}">{{ r.title }}</a>{% endif %}
       <span class="req-status">{{ r.status }}</span>
       <span class="meta">{{ r.source }}{% if !r.estimate.is_empty() %} · {{ r.estimate }}{% endif %}</span>
       {% if let Some(e) = r.error %}<span class="req-error">{{ e }}</span>{% endif %}

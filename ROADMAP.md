@@ -80,6 +80,9 @@ Small, shippable milestones. Each one is useful on its own.
   menu, next, picture in picture, full screen; fade while playing)
 - ✅ Watched status back to Plex, Jellyfin, and TubeArchivist
   (`sync_watched`), queued on the edge so it survives outages
+- ✅ Audiobookshelf (multi-file books joined into one), forecasts
+  (Open-Meteo, refreshed on a timer), offline maps (Protomaps regions with a
+  built-in viewer), Frigate (event digest and clips)
 - Tested: protocol and outbox end to end against a real hub (folder module),
   page rendering, grouping and estimate logic; by hand in a browser with a
   folder and an exec adapter. Not yet against live Plex/Jellyfin/TA.

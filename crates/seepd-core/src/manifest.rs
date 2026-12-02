@@ -19,6 +19,10 @@ pub struct Manifest {
     /// Absent from hubs older than M4.
     #[serde(default, skip_serializing_if = "ItemMeta::is_empty")]
     pub meta: ItemMeta,
+    /// The hub task that produced it, so the edge can match it to what it
+    /// asked for. Absent from older hubs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<i64>,
 }
 
 impl Manifest {
@@ -41,6 +45,8 @@ pub fn kind_of_file_name(name: &str) -> &'static str {
         "webm" | "mp4" | "m4v" | "mkv" | "mov" | "ogv" | "avi" => "video",
         "opus" | "ogg" | "oga" | "mp3" | "m4a" | "aac" | "flac" | "wav" => "audio",
         "jpg" | "jpeg" | "png" | "webp" | "avif" | "gif" => "image",
+        "html" | "htm" => "page",
+        "pmtiles" => "map",
         _ => "file",
     }
 }
@@ -63,7 +69,8 @@ pub struct BlobRef {
 /// optional; unknown fields from newer hubs are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemMeta {
-    /// Shelf: `movies`, `tv`, `socials`, `podcasts`, `music`, or `videos`.
+    /// Shelf: `movies`, `tv`, `socials`, `books`, `podcasts`, `music`,
+    /// `videos`, `forecasts`, `maps`, or `cameras`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection: Option<String>,
     /// Show, channel, podcast, or album the item belongs to.
@@ -90,6 +97,10 @@ pub struct ItemMeta {
     /// Short summary, at most [`ItemMeta::MAX_SUMMARY`] characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// A newer item in the same collection and series replaces this one
+    /// (forecasts, camera digests): the edge keeps only the newest.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub latest_only: bool,
 }
 
 impl ItemMeta {

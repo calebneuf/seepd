@@ -50,6 +50,7 @@ impl Folder {
             bail!("{id:?} is not a file");
         }
         Ok(Fetched {
+            parts: Vec::new(),
             title: title_of(&path),
             path,
             kind: None,
