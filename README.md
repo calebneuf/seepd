@@ -50,7 +50,7 @@ seepd edge pause 2h           # or no duration; `seepd edge resume` to continue
 
 While `seepd edge` runs, open **http://<the Pi>:8791** on any phone, laptop, or TV
 browser in the van: your library on shelves (movies, TV shows by season,
-YouTube channels, podcasts), a player that resumes where you left off and
+social video channels, podcasts), a player that resumes where you left off and
 rolls on to the next episode, what is still seeping, the rate and ETA, and
 pause buttons. **Get more** browses the hub's sources and queues things to
 fetch, with a size and time estimate first. It needs no internet. Set a

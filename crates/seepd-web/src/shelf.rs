@@ -41,8 +41,8 @@ pub const SHELVES: &[ShelfDef] = &[
         icon: "M3 7h18v12H3zM8 3l4 4 4-4",
     },
     ShelfDef {
-        key: "youtube",
-        label: "YouTube",
+        key: "socials",
+        label: "Socials",
         grouped: true,
         shape: "wide",
         icon: "M3 6h18v12H3zM10 9l5 3-5 3z",
@@ -338,7 +338,7 @@ pub fn shelf_cards(entries: &[LibEntry], shelf: &ShelfDef, now: i64) -> Vec<Card
                 .or_else(|| list.iter().find_map(|e| cover_url(e)));
             let noun = match shelf.key {
                 "music" => ("track", "tracks"),
-                "youtube" => ("video", "videos"),
+                "socials" => ("video", "videos"),
                 _ => ("episode", "episodes"),
             };
             let mut subtitle = format!("{here} {}", if here == 1 { noun.0 } else { noun.1 });
@@ -440,7 +440,7 @@ pub fn series_view(entries: &[LibEntry], shelf: &ShelfDef, name: &str) -> Option
     let groups = by_series(entries, shelf.key);
     let list = groups.get(name)?;
     // Channels and feeds read newest first; shows and albums in order.
-    let newest_first = matches!(shelf.key, "youtube" | "podcasts");
+    let newest_first = matches!(shelf.key, "socials" | "podcasts");
     let row = |e: &LibEntry| {
         let watched = e.playback.as_ref().is_some_and(|p| p.finished);
         let meta = match arriving_badge(e) {

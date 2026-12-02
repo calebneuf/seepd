@@ -105,7 +105,7 @@ impl TubeArchivist {
             None => None,
         };
         let meta = ItemMeta {
-            collection: Some("youtube".into()),
+            collection: Some("socials".into()),
             series: entry.group.clone(),
             name: Some(entry.title.clone()),
             date: entry.date.as_deref().map(|d| d.chars().take(10).collect()),
@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(got.title, "Clip 4");
         assert_eq!(got.path.file_name().unwrap(), "vid4.mp4");
         assert_eq!(std::fs::read(&got.path).unwrap(), b"fake video bytes");
-        assert_eq!(got.meta.collection.as_deref(), Some("youtube"));
+        assert_eq!(got.meta.collection.as_deref(), Some("socials"));
         assert_eq!(got.meta.series.as_deref(), Some("Even Ch"));
         assert_eq!(got.meta.duration_secs, Some(90));
     }

@@ -101,7 +101,7 @@ while the link is down wait on the edge and are sent when it comes back.
 Each item carries a little metadata (movie, episode, channel, season and
 episode numbers, running time, summary) and, where the source has one, a
 small cover image (at most 400 kB). The edge page uses it to shelve things:
-Movies, TV shows, YouTube, Podcasts, Music. Files with no metadata are
+Movies, TV shows, Socials, Podcasts, Music. Files with no metadata are
 guessed from their name: `Show.Name.S01E02.Title.mkv` is an episode,
 `Film Name (1999).mkv` is a movie.
 
@@ -194,7 +194,7 @@ creates and deletes afterwards). Optionally print:
 
 `cover` names a small image the program also wrote into `<dir>` (ignored
 above 400 kB). `meta` fields are all optional: `collection` (`movies`, `tv`,
-`youtube`, `podcasts`, `music`, `videos`), `series`, `season`, `episode`,
+`socials`, `podcasts`, `music`, `videos`), `series`, `season`, `episode`,
 `name`, `year`, `date`, `duration_secs`, `summary`. Without `meta`, seepd
 guesses from the title.
 

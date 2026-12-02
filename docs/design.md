@@ -88,7 +88,7 @@ seepd edge pair|status       # pair once; read seep progress
   cuts and changing the password logs everyone out. `SameSite=Strict` plus
   an `Origin` check stop other sites from driving the page.
   Since M4 the page also browses the hub and queues tasks ("Get more"),
-  shelves the library by metadata in a sidebar (movies, TV, YouTube, ...),
+  shelves the library by metadata in a sidebar (movies, TV, socials, ...),
   and remembers playback position per item. Browsing is the one exception
   to "database only": it borrows the seeper's open control connection
   through a shared handle, one small request per QUIC stream, never the

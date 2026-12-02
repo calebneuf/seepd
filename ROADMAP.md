@@ -63,7 +63,7 @@ Small, shippable milestones. Each one is useful on its own.
   seeping), with retry and remove
 - ✅ Item metadata and covers from Plex, Jellyfin, TubeArchivist, podcasts,
   and exec adapters; name guessing for folders and files
-- ✅ Library shelves in a sidebar (Movies, TV shows, YouTube, Podcasts,
+- ✅ Library shelves in a sidebar (Movies, TV shows, Socials, Podcasts,
   Music, ...), series pages by season, "Continue watching" and "Up next"
 - ✅ Player: resume where you left off (ask / always / never), progress
   shared across devices, autoplay next with countdown, skip buttons,

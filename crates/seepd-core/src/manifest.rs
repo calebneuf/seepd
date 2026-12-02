@@ -59,11 +59,11 @@ pub struct BlobRef {
 }
 
 /// Descriptive metadata for an item, used by the edge to shelve it
-/// (movies, TV, YouTube, ...) and to order episodes. Every field is
+/// (movies, TV, socials, ...) and to order episodes. Every field is
 /// optional; unknown fields from newer hubs are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemMeta {
-    /// Shelf: `movies`, `tv`, `youtube`, `podcasts`, `music`, or `videos`.
+    /// Shelf: `movies`, `tv`, `socials`, `podcasts`, `music`, or `videos`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection: Option<String>,
     /// Show, channel, podcast, or album the item belongs to.
