@@ -74,6 +74,7 @@ name = "weather"
 kind = "forecast"                   # Open-Meteo, open data, no key
 units = "imperial"                  # or "metric" (default)
 refresh = "6h"                      # fresh forecasts on their own; "0s" = only on request
+aurora = true                       # optional: NOAA aurora chance and 3-day Kp on each page
 places = [
   { name = "Moab", lat = 38.573, lon = -109.549 },
   { name = "Home", lat = 40.76, lon = -111.89 },
@@ -157,7 +158,10 @@ guessed from their name: `Show.Name.S01E02.Title.mkv` is an episode,
 - **Forecasts**: one small page per place (a few kB, no scripts): now, 48
   hours, and 7 days. The hub makes fresh ones every `refresh`; the edge
   keeps only the newest per place, under Weather. Data © Open-Meteo.com
-  (CC BY 4.0).
+  (CC BY 4.0). With `aurora = true` each page also shows NOAA's chance of
+  aurora overhead now (OVATION, refreshed by NOAA every few minutes, so a
+  shorter `refresh` like `"1h"` helps on active nights) and the 3-day Kp
+  forecast, against roughly what Kp it takes to see it from that place.
 - **Maps**: the hub cuts the region out of the newest daily Protomaps
   build of OpenStreetMap, fetching only the tiles inside it. The edge page
   shows it as a zoomable map that needs no internet. Size grows about 4x

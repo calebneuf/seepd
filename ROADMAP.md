@@ -83,6 +83,8 @@ Small, shippable milestones. Each one is useful on its own.
 - ✅ Audiobookshelf (multi-file books joined into one), forecasts
   (Open-Meteo, refreshed on a timer), offline maps (Protomaps regions with a
   built-in viewer), Frigate (event digest and clips)
+- ✅ Forecast pages with weather icons, hour strip, and range bars; optional
+  NOAA aurora outlook (`aurora = true`)
 - Tested: protocol and outbox end to end against a real hub (folder module),
   page rendering, grouping and estimate logic; by hand in a browser with a
   folder and an exec adapter. Not yet against live Plex/Jellyfin/TA.

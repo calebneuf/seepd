@@ -222,6 +222,13 @@ pub struct ForecastModule {
     /// Forecast API base URL; only for testing or a self-hosted mirror.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<String>,
+    /// Add NOAA's aurora outlook to each page: the chance now and the Kp
+    /// forecast for the next 3 days.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub aurora: bool,
+    /// NOAA space weather API base URL; only for testing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aurora_api: Option<String>,
 }
 
 fn default_forecast_refresh() -> HumanDuration {

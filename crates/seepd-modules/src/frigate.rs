@@ -320,20 +320,48 @@ fn render(events: &[Event], days: u32, now: f64) -> String {
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Camera events</title><style>
-body{{margin:0;padding:1rem;font:15px/1.45 system-ui,sans-serif;background:#16232a;color:#e4ece8}}
-@media (prefers-color-scheme:light){{body{{background:#eef3f1;color:#1b2a30}}.ev{{background:#e1e9e6}}}}
-h1{{font:500 1.6rem Georgia,serif;margin:0}}h2{{font:500 1.15rem Georgia,serif;margin:1.5rem 0 .6rem}}
-.sub{{opacity:.7;font-size:.85rem;margin:.3rem 0 0}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(12rem,1fr));gap:.75rem}}
-.ev{{background:#203139;border-radius:.5rem;overflow:hidden}}
+:root{{--bg:#16232a;--card:#203139;--ink:#e4ece8;--dim:#93ac9e;--line:#2c424b;--lamp:#e2a845;color-scheme:dark}}
+@media (prefers-color-scheme:light){{:root{{--bg:#eef3f1;--card:#ffffff;--ink:#1b2a30;--dim:#4f6a5f;--line:#c9d6d1;--lamp:#b97812;color-scheme:light}}}}
+body{{margin:0;padding:1.25rem;font:15px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--ink)}}
+h1{{font:500 1.8rem Georgia,serif;margin:0}}h2{{font:500 1.15rem Georgia,serif;margin:1.75rem 0 .7rem;color:var(--ink)}}
+.sub{{color:var(--dim);font-size:.85rem;margin:.3rem 0 0}}
+.chips{{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.9rem}}
+.chip{{padding:.2rem .65rem;border:1px solid var(--line);border-radius:1rem;font-size:.8rem;color:var(--dim)}}
+.chip b{{color:var(--ink)}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(13rem,1fr));gap:.85rem}}
+.ev{{background:var(--card);color:var(--ink);border-radius:.6rem;overflow:hidden;box-shadow:0 4px 14px rgb(0 0 0/.18)}}
 .ev img{{display:block;width:100%;aspect-ratio:16/10;object-fit:cover;background:#000}}
-.ev .noimg{{aspect-ratio:16/10;display:grid;place-items:center;opacity:.5;font-size:.8rem}}
-.ev p{{margin:0;padding:.4rem .6rem}}.ev .what{{font-weight:600}}.ev .meta{{opacity:.75;font-size:.8rem;padding-top:0}}
+.ev .noimg{{aspect-ratio:16/10;display:grid;place-items:center;color:var(--dim);font-size:.8rem;background:var(--line)}}
+.ev p{{margin:0;padding:.5rem .7rem}}.ev .what{{font-weight:600}}
+.ev .time{{float:right;color:var(--lamp);font-weight:600}}
+.ev .meta{{color:var(--dim);font-size:.8rem;padding-top:0}}
 </style></head><body><h1>Camera events</h1>
 <p class="sub">{} events in the last {days} days · made {}</p>"#,
         events.len(),
         when(now, "%a %-d %b %-I:%M %p")
     );
+    // At a glance: how many per camera and per kind of thing.
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for key in events
+        .iter()
+        .map(|e| pretty(&e.camera))
+        .chain(events.iter().map(|e| match e.label.as_str() {
+            "person" => "People".to_owned(),
+            other => format!("{}s", pretty(other)),
+        }))
+    {
+        match counts.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((key, 1)),
+        }
+    }
+    if !counts.is_empty() {
+        s.push_str(r#"<div class="chips">"#);
+        for (k, n) in &counts {
+            let _ = write!(s, r#"<span class="chip"><b>{n}</b> {}</span>"#, escape(k));
+        }
+        s.push_str("</div>");
+    }
     if events.is_empty() {
         s.push_str("<p>Nothing happened. Quiet days.</p>");
     }
@@ -358,7 +386,7 @@ h1{{font:500 1.6rem Georgia,serif;margin:0}}h2{{font:500 1.15rem Georgia,serif;m
             }
             _ => s.push_str(r#"<div class="noimg">no snapshot</div>"#),
         }
-        let mut meta = vec![when(e.start, "%-I:%M %p")];
+        let mut meta = Vec::new();
         if let Some(end) = e.end {
             meta.push(format!("{}s", (end - e.start).max(0.0).round() as u64));
         }
@@ -376,7 +404,8 @@ h1{{font:500 1.6rem Georgia,serif;margin:0}}h2{{font:500 1.15rem Georgia,serif;m
         }
         let _ = write!(
             s,
-            r#"<p class="what">{} · {}</p><p class="meta">{}</p></div>"#,
+            r#"<p class="what"><span class="time">{}</span>{} · {}</p><p class="meta">{}</p></div>"#,
+            escape(&when(e.start, "%-I:%M %p")),
             escape(&pretty(&e.camera)),
             escape(&what(e)),
             escape(&meta.join(" · "))
