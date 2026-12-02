@@ -451,10 +451,9 @@ h2{{font:500 1.05rem Georgia,serif;margin:1.5rem 0 .6rem;color:var(--ink)}}
             .unwrap_or(0);
         s.push_str(&render_aurora(a, offset));
     }
-    let _ = write!(
+    let _ = writeln!(
         s,
-        r#"<p class="credit">Temperatures in {}. Made {} local time. Weather data by Open-Meteo.com (CC BY 4.0).</p></body></html>
-"#,
+        r#"<p class="credit">Temperatures in {}. Made {} local time. Weather data by Open-Meteo.com (CC BY 4.0).</p></body></html>"#,
         escape(t_unit),
         escape(&now_time.replace('T', " "))
     );
