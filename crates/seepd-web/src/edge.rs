@@ -320,7 +320,9 @@ fn nav(snap: &Snapshot, link: &HubLink, active: &'static str) -> Nav {
             if items.is_empty() {
                 return None;
             }
-            let count = if def.grouped {
+            // Things you can open: every video or episode, but one per
+            // place for weather, since newer forecasts replace older ones.
+            let count = if def.key == "forecasts" {
                 let mut names: Vec<String> = items.iter().map(|e| shelf::series_of(e)).collect();
                 names.sort();
                 names.dedup();
@@ -375,6 +377,23 @@ struct ShelfTemplate {
     nav: Nav,
     shelf: &'static ShelfDef,
     cards: Vec<Card>,
+    /// Socials only: `feed` (every video by date) or `channels`.
+    view: &'static str,
+}
+
+/// A place on the weather page, with its forecast page to frame.
+struct PlaceView {
+    place: shelf::Place,
+    /// The forecast page itself; empty until one arrives.
+    frame: String,
+}
+
+#[derive(Template)]
+#[template(path = "weather.html")]
+struct WeatherTemplate {
+    nav: Nav,
+    shelf: &'static ShelfDef,
+    places: Vec<PlaceView>,
 }
 
 #[derive(Template)]
@@ -631,6 +650,7 @@ async fn api_status(State(config): State<AppState>) -> Result<Json<seepd_edge::E
 #[derive(Deserialize)]
 struct ShelfQuery {
     series: Option<String>,
+    view: Option<String>,
 }
 
 async fn shelf_page(
@@ -655,10 +675,52 @@ async fn shelf_page(
         };
         return Ok(Html(page.render()?).into_response());
     }
+    if def.key == "forecasts" {
+        let places = shelf::forecast_places(&snap.entries);
+        let config = app.config.clone();
+        let places = tokio::task::spawn_blocking(move || {
+            places
+                .into_iter()
+                .map(|place| {
+                    let frame = match place.latest {
+                        Some(id) => seepd_edge::library_item(&config, id)?
+                            .and_then(|item| {
+                                item.files
+                                    .iter()
+                                    .find(|f| f.role != "cover")
+                                    .or(item.files.first())
+                                    .map(|f| file_url(id, &f.name))
+                            })
+                            .unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    anyhow::Ok(PlaceView { place, frame })
+                })
+                .collect::<anyhow::Result<Vec<_>>>()
+        })
+        .await??;
+        let page = WeatherTemplate {
+            nav,
+            shelf: def,
+            places,
+        };
+        return Ok(Html(page.render()?).into_response());
+    }
+    let view = match (def.key, q.view.as_deref()) {
+        ("socials", Some("channels")) => "channels",
+        ("socials", _) => "feed",
+        _ => "",
+    };
+    let cards = if view == "feed" {
+        shelf::feed_cards(&snap.entries, def, now())
+    } else {
+        shelf::shelf_cards(&snap.entries, def, now())
+    };
     let page = ShelfTemplate {
-        cards: shelf::shelf_cards(&snap.entries, def, now()),
+        cards,
         nav,
         shelf: def,
+        view,
     };
     Ok(Html(page.render()?).into_response())
 }

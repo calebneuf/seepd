@@ -346,6 +346,126 @@ fn by_series<'a>(entries: &'a [LibEntry], shelf: &str) -> BTreeMap<String, Vec<&
     groups
 }
 
+/// One place on the weather shelf: its latest forecast, with older ones
+/// behind a link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// Place name.
+    pub name: String,
+    /// Edge item ID of the newest forecast that has arrived; `None` while
+    /// the first one is still on its way.
+    pub latest: Option<i64>,
+    /// `Updated 2026-12-02`, or arrival progress.
+    pub updated: String,
+    /// Earlier forecasts kept for this place.
+    pub older: usize,
+    /// The list of all forecasts for this place.
+    pub all_href: String,
+}
+
+/// Places on the weather shelf, by name, each with its newest forecast.
+#[must_use]
+pub fn forecast_places(entries: &[LibEntry]) -> Vec<Place> {
+    by_series(entries, "forecasts")
+        .into_iter()
+        .map(|(name, list)| {
+            let newest = list
+                .iter()
+                .filter(|e| e.is_complete())
+                .max_by_key(|e| (e.created_at, e.id));
+            let here = list.iter().filter(|e| e.is_complete()).count();
+            let updated = match newest {
+                Some(e) => match &e.meta.date {
+                    Some(d) => format!("Updated {d}"),
+                    None => "Latest forecast".to_owned(),
+                },
+                None => list
+                    .iter()
+                    .find_map(|e| arriving_badge(e))
+                    .unwrap_or_else(|| "Arriving".to_owned()),
+            };
+            Place {
+                all_href: series_url("forecasts", &name),
+                latest: newest.map(|e| e.id),
+                updated,
+                older: here.saturating_sub(1),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// Days since 1970-01-01 for a civil date.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// The day number of a `YYYY-MM-DD…` date.
+fn day_of(date: &str) -> Option<i64> {
+    let mut parts = date.get(..10)?.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    ((1..=12).contains(&m) && (1..=31).contains(&d)).then(|| days_from_civil(y, m, d))
+}
+
+/// `Today`, `3 days ago`, `2 weeks ago`, `5 months ago`.
+fn ago(days: i64) -> String {
+    let unit = |n: i64, one: &str| {
+        if n == 1 {
+            format!("1 {one} ago")
+        } else {
+            format!("{n} {one}s ago")
+        }
+    };
+    match days {
+        ..=0 => "Today".to_owned(),
+        1 => "Yesterday".to_owned(),
+        2..7 => unit(days, "day"),
+        7..30 => unit(days / 7, "week"),
+        30..365 => unit(days / 30, "month"),
+        _ => unit(days / 365, "year"),
+    }
+}
+
+/// Every item on `shelf` as its own card, newest posted first, with the
+/// channel and when it was posted under the title: a subscription feed.
+#[must_use]
+pub fn feed_cards(entries: &[LibEntry], shelf: &ShelfDef, now: i64) -> Vec<Card> {
+    let today = now.div_euclid(86_400);
+    let posted = |e: &LibEntry| {
+        e.meta
+            .date
+            .as_deref()
+            .and_then(day_of)
+            .unwrap_or_else(|| e.created_at.div_euclid(86_400))
+    };
+    let mut list: Vec<&LibEntry> = entries
+        .iter()
+        .filter(|e| shelf_of(e) == shelf.key)
+        .collect();
+    list.sort_by_key(|e| std::cmp::Reverse((posted(e), e.created_at, e.id)));
+    list.into_iter()
+        .map(|e| {
+            let mut card = item_card(e, now, false);
+            let mut sub = Vec::new();
+            if let Some(series) = e.meta.series.as_deref().filter(|s| !s.trim().is_empty()) {
+                sub.push(series.to_owned());
+            }
+            sub.push(ago(today - posted(e)));
+            if let Some(d) = e.meta.duration_secs {
+                sub.push(human_duration(d));
+            }
+            card.subtitle = sub.join(" · ");
+            card
+        })
+        .collect()
+}
+
 /// Cards for a shelf page: one per series on grouped shelves, else one per
 /// item. Most recently added first.
 #[must_use]
@@ -478,7 +598,7 @@ pub fn series_view(entries: &[LibEntry], shelf: &ShelfDef, name: &str) -> Option
     let groups = by_series(entries, shelf.key);
     let list = groups.get(name)?;
     // Channels and feeds read newest first; shows and albums in order.
-    let newest_first = matches!(shelf.key, "socials" | "podcasts" | "cameras");
+    let newest_first = matches!(shelf.key, "socials" | "podcasts" | "cameras" | "forecasts");
     let row = |e: &LibEntry| {
         let watched = e.playback.as_ref().is_some_and(|p| p.finished);
         let meta = match arriving_badge(e) {
@@ -760,6 +880,61 @@ mod tests {
             updated_at: at,
         });
         e
+    }
+
+    #[test]
+    fn weather_is_one_place_each_with_its_newest_forecast() {
+        let cast = |id: i64, place: &str, date: &str| {
+            let mut e = ep(id, place, 0, 0);
+            e.kind = "file".into();
+            e.meta.collection = Some("forecasts".into());
+            e.meta.season = None;
+            e.meta.episode = None;
+            e.meta.date = Some(date.into());
+            e
+        };
+        let mut late = cast(4, "Banff", "2026-12-03");
+        late.state = "seeping".into();
+        let entries = vec![
+            cast(1, "Moab", "2026-11-30"),
+            cast(2, "Moab", "2026-12-02"),
+            cast(3, "Banff", "2026-12-01"),
+            late,
+        ];
+        let places = forecast_places(&entries);
+        let names: Vec<&str> = places.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Banff", "Moab"]);
+        assert_eq!(places[0].latest, Some(3), "skips one still arriving");
+        assert_eq!(places[0].older, 0);
+        assert_eq!(places[1].latest, Some(2));
+        assert_eq!(places[1].updated, "Updated 2026-12-02");
+        assert_eq!(places[1].older, 1);
+    }
+
+    #[test]
+    fn feed_is_newest_posted_first_with_channel_and_age() {
+        let vid = |id: i64, channel: &str, date: &str| {
+            let mut e = ep(id, channel, 0, 0);
+            e.meta.collection = Some("socials".into());
+            e.meta.season = None;
+            e.meta.episode = None;
+            e.meta.name = Some(format!("Video {id}"));
+            e.meta.date = Some(date.into());
+            e
+        };
+        let entries = vec![
+            vid(1, "Alpha", "2026-11-01"),
+            vid(2, "Beta", "2026-12-02T10:00:00"),
+            vid(3, "Alpha", "2026-11-29"),
+        ];
+        let def = shelf_def("socials").unwrap();
+        let now = days_from_civil(2026, 12, 2) * 86_400 + 3600;
+        let cards = feed_cards(&entries, def, now);
+        let titles: Vec<&str> = cards.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Video 2", "Video 3", "Video 1"]);
+        assert_eq!(cards[0].subtitle, "Beta · Today");
+        assert_eq!(cards[1].subtitle, "Alpha · 3 days ago");
+        assert_eq!(cards[2].subtitle, "Alpha · 1 month ago");
     }
 
     #[test]

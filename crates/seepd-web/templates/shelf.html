@@ -3,6 +3,12 @@
 {% block body %}
 <main class="page wide">
   <h1 class="headline">{{ shelf.label }}</h1>
+  {% if !view.is_empty() && !cards.is_empty() %}
+  <nav class="chips view-pick" aria-label="View">
+    <a href="/shelf/{{ shelf.key }}"{% if view == "feed" %} aria-current="page"{% endif %}>Latest</a>
+    <a href="/shelf/{{ shelf.key }}?view=channels"{% if view == "channels" %} aria-current="page"{% endif %}>Channels</a>
+  </nav>
+  {% endif %}
   {% if cards.is_empty() %}
   <p class="empty">Nothing on this shelf yet. <a class="go" href="/get">Get more</a></p>
   {% else %}

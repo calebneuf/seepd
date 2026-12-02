@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}{{ shelf.label }} – seepd{% endblock %}
+{% block body %}
+<main class="page wide">
+  <h1 class="headline">{{ shelf.label }}</h1>
+  {% if places.is_empty() %}
+  <p class="empty">Nothing on this shelf yet. <a class="go" href="/get">Get more</a></p>
+  {% else %}
+  {% if places.len() > 1 %}
+  <nav class="chips" aria-label="Places">{% for p in places %}<a href="#place-{{ loop.index }}">{{ p.place.name }}</a>{% endfor %}</nav>
+  {% endif %}
+  <div class="places">
+    {% for p in places %}
+    <section class="place" id="place-{{ loop.index }}">
+      <header class="place-head">
+        <h2 class="section-h">{{ p.place.name }}</h2>
+        <p class="detail">{{ p.place.updated }}{% if p.place.older > 0 %} · <a href="{{ p.place.all_href }}">{{ p.place.older }} older</a>{% endif %}{% if let Some(id) = p.place.latest %} · <a href="/items/{{ id }}">Open</a>{% endif %}</p>
+      </header>
+      {% if !p.frame.is_empty() %}
+      <iframe class="place-frame" src="{{ p.frame }}" sandbox title="{{ p.place.name }} forecast" loading="lazy"></iframe>
+      {% else %}
+      <p class="hint">The forecast is on its way.</p>
+      {% endif %}
+    </section>
+    {% endfor %}
+  </div>
+  {% endif %}
+</main>
+{% endblock %}
