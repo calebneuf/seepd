@@ -6,7 +6,8 @@
 
 use anyhow::Result;
 use seepd_core::ItemMeta;
-use seepd_db::rusqlite::params;
+use seepd_db::Connection;
+use seepd_db::rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
 use crate::{edge_dir, governor, open_db, safe_file_name};
@@ -73,6 +74,8 @@ pub struct LibEntry {
     pub created_at: i64,
     /// Where playback was left, if ever played.
     pub playback: Option<Playback>,
+    /// Kept: never deleted automatically.
+    pub kept: bool,
 }
 
 impl LibEntry {
@@ -91,7 +94,7 @@ pub fn library(config: &seepd_core::Config) -> Result<Vec<LibEntry>> {
                 coalesce(sum(b.size), 0), coalesce(sum(b.have_bytes), 0),
                 (SELECT name FROM item_blobs c WHERE c.item_id = i.id AND c.role = 'cover'
                  ORDER BY c.position LIMIT 1),
-                p.position_secs, p.duration_secs, p.finished, p.updated_at
+                p.position_secs, p.duration_secs, p.finished, p.updated_at, i.pinned
          FROM items i
          LEFT JOIN item_blobs b ON b.item_id = i.id
          LEFT JOIN playback p ON p.item_id = i.id
@@ -113,6 +116,7 @@ pub fn library(config: &seepd_core::Config) -> Result<Vec<LibEntry>> {
             state,
             meta: serde_json::from_str(&meta).unwrap_or_default(),
             created_at: r.get(5)?,
+            kept: r.get::<_, i64>(13)? != 0,
             size: u64::try_from(r.get::<_, i64>(6)?).unwrap_or(0),
             have: u64::try_from(r.get::<_, i64>(7)?).unwrap_or(0),
             playback: match position {
@@ -148,6 +152,17 @@ pub fn save_progress(
     });
     let db = open_db(&edge_dir(config)?)?;
     let now = governor::unix_now();
+    let was_finished: bool = db
+        .query_row(
+            "SELECT finished FROM playback WHERE item_id = ?1",
+            params![item_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some_and(|f| f != 0);
+    if finished && !was_finished {
+        queue_watch_sync(&db, item_id, true)?;
+    }
     db.execute(
         "INSERT INTO playback (item_id, position_secs, duration_secs, finished, updated_at)
          SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM items WHERE id = ?1)
@@ -169,6 +184,7 @@ pub fn save_progress(
 /// forgets where it was left).
 pub fn set_watched(config: &seepd_core::Config, item_id: i64, watched: bool) -> Result<()> {
     let db = open_db(&edge_dir(config)?)?;
+    queue_watch_sync(&db, item_id, watched)?;
     if watched {
         db.execute(
             "INSERT INTO playback (item_id, position_secs, finished, updated_at)
@@ -180,6 +196,25 @@ pub fn set_watched(config: &seepd_core::Config, item_id: i64, watched: bool) -> 
     } else {
         db.execute("DELETE FROM playback WHERE item_id = ?1", params![item_id])?;
     }
+    Ok(())
+}
+
+/// Watched changes not yet passed to the hub.
+pub fn pending_watch_sync(config: &seepd_core::Config) -> Result<u64> {
+    let db = open_db(&edge_dir(config)?)?;
+    let n: i64 = db.query_row("SELECT count(*) FROM watch_sync", [], |r| r.get(0))?;
+    Ok(u64::try_from(n).unwrap_or(0))
+}
+
+/// Queues a watched change for the hub; the latest change per item wins.
+fn queue_watch_sync(db: &Connection, item_id: i64, watched: bool) -> Result<()> {
+    db.execute(
+        "INSERT INTO watch_sync (item_id, watched)
+         SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM items WHERE id = ?1)
+         ON CONFLICT (item_id) DO UPDATE SET watched = excluded.watched, attempts = 0,
+           updated_at = unixepoch()",
+        params![item_id, i64::from(watched)],
+    )?;
     Ok(())
 }
 

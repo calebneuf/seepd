@@ -45,8 +45,9 @@ const STYLE: &str = include_str!("../assets/style.css");
 const SCRIPT: &str = include_str!("../assets/app.js");
 const PLAYER: &str = include_str!("../assets/player.js");
 
-/// Most entries one browse asks the hub for.
-const BROWSE_LIMIT: u32 = 60;
+/// Most entries one browse asks the hub for. Big enough for a whole Plex
+/// library A to Z in most homes; search narrows the rest.
+const BROWSE_LIMIT: u32 = 200;
 /// How long the page waits for the hub's catalog before using the cache.
 const CATALOG_WAIT: Duration = Duration::from_secs(15);
 
@@ -72,6 +73,10 @@ pub fn router_with_link(config: Config, link: HubLink) -> Router {
         .route("/shelf/{key}", get(shelf_page))
         .route("/items/{id}", get(item_page))
         .route("/items/{id}/watched", post(set_watched))
+        .route("/items/{id}/keep", post(set_kept))
+        .route("/items/{id}/delete", post(delete_item))
+        .route("/storage", post(save_storage))
+        .route("/storage/delete-watched", post(delete_watched))
         .route("/files/{id}/{name}", get(file))
         .route("/get", get(get_index))
         .route("/get/{module}", get(get_module))
@@ -167,6 +172,10 @@ struct Nav {
     /// The seeper has a live connection to the hub.
     connected: bool,
     paired: bool,
+    /// Corner readout: `↓ 320 kbps`, `Paused`, ...
+    speed: String,
+    /// Its colour: `seeping`, `idle`, `paused`, `offline`, `stopped`.
+    speed_mood: &'static str,
 }
 
 /// Everything a page needs to draw the sidebar, loaded in one go.
@@ -189,6 +198,7 @@ async fn snapshot(config: &Config) -> Result<Snapshot, Error> {
 }
 
 fn nav(snap: &Snapshot, link: &HubLink, active: &'static str) -> Nav {
+    let speed = view::speed_now(&snap.status);
     let shelves = SHELVES
         .iter()
         .filter_map(|def| {
@@ -223,6 +233,8 @@ fn nav(snap: &Snapshot, link: &HubLink, active: &'static str) -> Nav {
         open_requests: snap.requests.iter().filter(|r| !r.is_settled()).count(),
         connected: link.is_connected(),
         paired: snap.status.hub.is_some(),
+        speed: speed.0,
+        speed_mood: speed.1,
     }
 }
 
@@ -304,6 +316,10 @@ struct FileView {
 struct ItemTemplate {
     nav: Nav,
     id: i64,
+    /// Never deleted automatically.
+    kept: bool,
+    /// Deleting watched items is on (show the Keep switch).
+    auto_delete: bool,
     /// Page title.
     title: String,
     /// Big heading: the item's own name.
@@ -341,6 +357,8 @@ struct MissingTemplate {
 struct ModuleCard {
     name: String,
     href: String,
+    /// Inline SVG for the module kind (static markup, never user text).
+    icon: &'static str,
     what: String,
     /// Quick starting points.
     starts: Vec<Start>,
@@ -384,8 +402,12 @@ struct ProfileChoice {
 struct BrowseTemplate {
     nav: Nav,
     module: String,
+    /// Inline SVG for the module kind; empty if the catalog isn't known.
+    icon: &'static str,
     module_href: String,
     query: String,
+    /// What the search box shows: the query, but not a folder's ID.
+    search_value: String,
     heading: String,
     /// Folder title to carry through the queue form.
     folder_title: String,
@@ -424,7 +446,31 @@ struct SettingsTemplate<'a> {
     hub: Option<String>,
     saved: bool,
     error: Option<&'a str>,
+    /// Delete-after-watching choices: (value, label, selected).
+    delete_options: Vec<Choice>,
+    storage: seepd_edge::StorageSummary,
+    /// Sizes in words.
+    storage_bytes: String,
+    watched_bytes: String,
+    incoming_bytes: String,
 }
+
+/// One option in a drop-down.
+struct Choice {
+    value: &'static str,
+    label: &'static str,
+    selected: bool,
+}
+
+/// Delete-after-watching choices; "" is never.
+const DELETE_CHOICES: &[(&str, &str)] = &[
+    ("", "Never: keep everything"),
+    ("0", "Right after watching"),
+    ("1", "1 day after watching"),
+    ("3", "3 days after watching"),
+    ("7", "A week after watching"),
+    ("30", "A month after watching"),
+];
 
 // ---- library pages ---------------------------------------------------------
 
@@ -524,10 +570,11 @@ fn clock(secs: f64) -> String {
 
 async fn item_page(State(app): State<App>, Path(id): Path<i64>) -> Result<Response, Error> {
     let config = app.config.clone();
-    let (item, prefs) = tokio::task::spawn_blocking(move || {
+    let (item, prefs, auto_delete) = tokio::task::spawn_blocking(move || {
         anyhow::Ok((
             seepd_edge::library_item(&config, id)?,
             prefs::load(&config)?,
+            seepd_edge::delete_watched_after(&config)?.is_some(),
         ))
     })
     .await??;
@@ -615,6 +662,8 @@ async fn item_page(State(app): State<App>, Path(id): Path<i64>) -> Result<Respon
         resume_label: clock(resume_at),
         resume_at,
         watched: playback.is_some_and(|p| p.finished),
+        kept: entry.kept,
+        auto_delete,
         next: shelf::next_in_series(&snap.entries, id).map(|e| shelf::item_card(e, now, true)),
         back_href,
         back_label,
@@ -689,6 +738,59 @@ async fn set_watched(
     )))
 }
 
+#[derive(Deserialize)]
+struct KeepForm {
+    keep: String,
+}
+
+async fn set_kept(
+    State(config): State<AppState>,
+    Path(id): Path<i64>,
+    Form(form): Form<KeepForm>,
+) -> Result<Redirect, Error> {
+    let keep = form.keep == "1";
+    blocking(&config, move |c| seepd_edge::set_kept(c, id, keep)).await?;
+    Ok(Redirect::to(&format!("/items/{id}")))
+}
+
+#[derive(Deserialize)]
+struct DeleteForm {
+    back: Option<String>,
+}
+
+/// Deletes a finished item's files from this edge.
+async fn delete_item(
+    State(config): State<AppState>,
+    Path(id): Path<i64>,
+    Form(form): Form<DeleteForm>,
+) -> Result<Redirect, Error> {
+    blocking(&config, move |c| seepd_edge::delete_item(c, id).map(drop)).await?;
+    Ok(Redirect::to(&local_path(form.back.as_deref(), "/")))
+}
+
+#[derive(Deserialize)]
+struct StorageForm {
+    /// Days after watching, or empty for never.
+    delete_after: String,
+}
+
+async fn save_storage(
+    State(config): State<AppState>,
+    Form(form): Form<StorageForm>,
+) -> Result<Redirect, Error> {
+    let days = form.delete_after.trim().parse::<u32>().ok();
+    blocking(&config, move |c| {
+        seepd_edge::set_delete_watched_after(c, days)
+    })
+    .await?;
+    Ok(Redirect::to("/settings?saved=1#storage"))
+}
+
+async fn delete_watched(State(config): State<AppState>) -> Result<Redirect, Error> {
+    blocking(&config, |c| seepd_edge::delete_watched_now(c).map(drop)).await?;
+    Ok(Redirect::to("/settings?saved=1#storage"))
+}
+
 /// `back` if it is a path on this site, else `fallback`. Stops the form
 /// from being used to bounce people to other sites.
 fn local_path(back: Option<&str>, fallback: &str) -> String {
@@ -718,11 +820,46 @@ fn describe(m: &ModuleInfo) -> (String, Vec<Start>) {
     (what, starts)
 }
 
+/// A small mark for each module kind. Plex gets its chevron in Plex
+/// orange so it's recognisable at a glance; the rest are plain outlines.
+fn module_icon(kind: &str) -> &'static str {
+    match kind {
+        "plex" => concat!(
+            r##"<svg class="mod-icon brand" viewBox="0 0 24 24" aria-hidden="true">"##,
+            r##"<rect width="24" height="24" rx="5" fill="#1f1f1f"/>"##,
+            r##"<path fill="#e5a00d" stroke="none" d="M7.2 4h4.6l5 8-5 8H7.2l5-8z"/></svg>"##
+        ),
+        "jellyfin" => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M12 4 3.5 19h17zM12 10l-3.5 6h7z"/></svg>"#
+        ),
+        "tubearchivist" => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M3 6h18v12H3zM10 9l5 3-5 3z"/></svg>"#
+        ),
+        "podcast" => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM5 11a7 7 0 0 0 14 0M12 18v3"/></svg>"#
+        ),
+        "folder" => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M3 6h7l2 2h9v11H3z"/></svg>"#
+        ),
+        _ => concat!(
+            r#"<svg class="mod-icon" viewBox="0 0 24 24" aria-hidden="true">"#,
+            r#"<path d="M4 5h16v14H4zM7 10l3 2-3 2M12 15h5"/></svg>"#
+        ),
+    }
+}
+
 fn describe_kind(m: &ModuleInfo) -> (String, Vec<(&'static str, String)>) {
     match m.kind.as_str() {
         "plex" => (
             "Your Plex server".into(),
-            vec![("Recently added", String::new())],
+            vec![
+                ("Libraries and recent", String::new()),
+                ("Libraries", "sections".into()),
+            ],
         ),
         "jellyfin" => (
             "Your Jellyfin server".into(),
@@ -798,6 +935,7 @@ async fn get_index(State(app): State<App>) -> Result<Html<String>, Error> {
             let (what, starts) = describe(&m);
             ModuleCard {
                 what,
+                icon: module_icon(&m.kind),
                 href: format!("/get/{}", encode(&m.name)),
                 starts,
                 name: m.name,
@@ -838,9 +976,16 @@ async fn get_module(
     Query(q): Query<BrowseQuery>,
 ) -> Result<Html<String>, Error> {
     let query = q.q.unwrap_or_default().trim().to_owned();
-    let catalog = match cached_catalog(&app.config).await? {
+    // Fresh when the hub is reachable (modules and profiles may have
+    // changed since), else as last seen.
+    let fresh = if app.link.is_connected() {
+        catalog_now(&app).await
+    } else {
+        None
+    };
+    let catalog = match fresh {
         Some(c) => c,
-        None => catalog_now(&app).await.unwrap_or_default(),
+        None => cached_catalog(&app.config).await?.unwrap_or_default(),
     };
     let info = catalog.modules.iter().find(|m| m.name == module).cloned();
 
@@ -1013,9 +1158,15 @@ async fn get_module(
         (None, false) => format!("“{query}”"),
     };
     let page = BrowseTemplate {
+        icon: info.as_ref().map_or("", |m| module_icon(&m.kind)),
         starts: info.as_ref().map(|m| describe(m).1).unwrap_or_default(),
         nav: nav(&snap, &app.link, "get"),
         module_href: format!("/get/{}", encode(&module)),
+        search_value: if folder_title.is_empty() {
+            query.clone()
+        } else {
+            String::new()
+        },
         module,
         query,
         heading,
@@ -1209,7 +1360,30 @@ async fn render_settings(
         tokio::task::spawn_blocking(move || prefs::load(&config)).await??
     };
     let locked = secrets(&app.config).await?.is_some();
+    let (policy, storage) = {
+        let config = app.config.clone();
+        tokio::task::spawn_blocking(move || {
+            anyhow::Ok((
+                seepd_edge::delete_watched_after(&config)?,
+                seepd_edge::storage_summary(&config)?,
+            ))
+        })
+        .await??
+    };
+    let current = policy.map(|d| d.to_string()).unwrap_or_default();
     let page = SettingsTemplate {
+        delete_options: DELETE_CHOICES
+            .iter()
+            .map(|(value, label)| Choice {
+                value,
+                label,
+                selected: *value == current,
+            })
+            .collect(),
+        storage_bytes: ByteSize(storage.bytes).human(),
+        watched_bytes: ByteSize(storage.watched_bytes).human(),
+        incoming_bytes: ByteSize(storage.incoming_bytes).human(),
+        storage,
         nav: nav(&snap, &app.link, "settings"),
         speed_options: speed_options(&prefs.speed),
         prefs,

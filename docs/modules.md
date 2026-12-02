@@ -30,6 +30,7 @@ kind = "plex"
 url = "http://192.168.1.10:32400"   # the server's LAN address
 token = "env:PLEX_TOKEN"            # your X-Plex-Token
 profile = "video-480p"              # default; override per add with --profile
+sync_watched = true                 # optional: see "Watched status" below
 
 [[hub.module]]
 name = "jf"
@@ -37,6 +38,8 @@ kind = "jellyfin"
 url = "http://192.168.1.10:8096"
 api_key = "env:JELLYFIN_KEY"        # Dashboard → API Keys
 profile = "video-480p"
+sync_watched = true                 # optional
+user = "me"                         # whose watched status; default: first admin
 
 [[hub.module]]
 name = "tubes"
@@ -44,6 +47,7 @@ kind = "tubearchivist"
 url = "http://192.168.1.10:8000"
 token = "env:TA_TOKEN"              # Settings → Application → API token
 profile = "video-480p"
+sync_watched = true                 # optional
 
 [[hub.module]]
 name = "pods"
@@ -71,7 +75,8 @@ timeout = "2h"                      # fetch time limit; list gets 1/10, min 30 s
 
 ```sh
 seepd hub modules                      # what is configured, and how it connects
-seepd hub browse plex                  # recently added
+seepd hub browse plex                  # libraries (folders), then recently added
+seepd hub browse plex section:1        # everything in library 1, A to Z
 seepd hub browse plex "some show"      # search; shows come back as folders (+)
 seepd hub browse plex show:12345       # every episode in that show
 seepd hub add plex 12346 12347         # queue episodes; one task each
@@ -83,7 +88,7 @@ Folder IDs per module:
 
 | Module | Browse queries |
 |--------|----------------|
-| `plex` | text search; `show:<key>`, `season:<key>` |
+| `plex` | text search; `sections`, `section:<key>`, `show:<key>`, `season:<key>` |
 | `jellyfin` | text search; `series:<id>` |
 | `tubearchivist` | text filter on title/channel; `channels`; `channel:<id>` |
 | `podcast` | text filter; `feeds`; `feed:<n>`; any feed URL |
@@ -104,6 +109,20 @@ small cover image (at most 400 kB). The edge page uses it to shelve things:
 Movies, TV shows, Socials, Podcasts, Music. Files with no metadata are
 guessed from their name: `Show.Name.S01E02.Title.mkv` is an episode,
 `Film Name (1999).mkv` is a movie.
+
+## Watched status
+
+With `sync_watched = true` on a `plex`, `jellyfin`, or `tubearchivist`
+module, finishing something on the edge (playing to the end, or "Mark
+watched") marks it watched on that server too, and "Mark not watched"
+undoes it. The edge keeps these notes until the hub has them, so watching
+offline is fine; they go out when the link is back. It's off by default:
+it's the only thing seepd ever changes on those servers.
+
+- Plex: played/unplayed for the account the token belongs to.
+- Jellyfin: played/unplayed for `user` (or the first administrator).
+- TubeArchivist: watched/unwatched, which also lets its "delete watched
+  videos after N days" setting clean up videos watched in the van.
 
 ## Profiles
 

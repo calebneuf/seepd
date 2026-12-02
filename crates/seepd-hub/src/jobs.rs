@@ -62,6 +62,25 @@ impl Jobs {
         })
     }
 
+    /// Tells hub item `item_id`'s source it was watched (or not), if its
+    /// module has `sync_watched` on. Items from `add file`, removed
+    /// modules, or modules without watched status are quietly skipped.
+    pub async fn set_watched(&self, item_id: i64, watched: bool) -> Result<()> {
+        let Some((module, entry)) = self.hub.item_source(item_id)? else {
+            return Ok(());
+        };
+        let Some((cfg, m)) = self.modules.get(&module) else {
+            return Ok(());
+        };
+        if !cfg.sync_watched() {
+            return Ok(());
+        }
+        if m.set_watched(&entry, watched).await? {
+            tracing::info!(item_id, module, entry, watched, "watched status passed on");
+        }
+        Ok(())
+    }
+
     /// Modules and profiles, for edges choosing what to fetch.
     pub fn catalog(&self) -> Catalog {
         Catalog {

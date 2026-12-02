@@ -9,7 +9,7 @@
     {% for m in modules %}
     <li class="module">
       <div class="module-head">
-        <a class="module-name" href="{{ m.href }}">{{ m.name }}</a>
+        <a class="module-name" href="{{ m.href }}">{{ m.icon|safe }}{{ m.name }}</a>
         <span class="module-what">{{ m.what }}</span>
       </div>
       <div class="chips">{% for s in m.starts %}<a href="{{ s.href }}">{{ s.label }}</a>{% endfor %}</div>

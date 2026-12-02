@@ -388,6 +388,27 @@ impl Hub {
         Ok(("cover", format!("cover.{ext}"), content.hash.to_hex(), size))
     }
 
+    /// The module and module entry ID an item was fetched from, if it came
+    /// from a module task.
+    pub fn item_source(&self, item_id: i64) -> Result<Option<(String, String)>> {
+        let row: Option<(String, String)> = lock(&self.db)
+            .query_row(
+                "SELECT t.module, t.args FROM items i JOIN tasks t ON t.id = i.task_id
+                 WHERE i.id = ?1",
+                params![item_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(module, args)| {
+            let args: Vec<String> = serde_json::from_str(&args).ok()?;
+            if module == "file" {
+                return None;
+            }
+            let entry = args.into_iter().next()?;
+            Some((module, entry))
+        }))
+    }
+
     /// Tasks by ID, in the order asked; unknown IDs are skipped.
     pub fn tasks_by_id(&self, ids: &[i64]) -> Result<Vec<TaskInfo>> {
         let db = lock(&self.db);

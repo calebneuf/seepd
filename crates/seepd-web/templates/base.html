@@ -12,7 +12,10 @@
 <body>
 <div class="shell">
   <aside class="side">
-    <a class="mark" href="/">seepd</a>
+    <div class="side-top">
+      <a class="mark" href="/">seepd</a>
+      <span class="speed-now" data-speed-now data-mood="{{ nav.speed_mood }}" title="Current download rate">{{ nav.speed }}</span>
+    </div>
     <nav class="side-nav" aria-label="Library">
       <a href="/"{% if nav.active == "home" %} aria-current="page"{% endif %}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Home</span>

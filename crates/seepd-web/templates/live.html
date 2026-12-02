@@ -9,6 +9,17 @@
   <p class="tide-note">{{ v.tide_label }}</p>
   {% endif %}
 
+  {% if let Some(g) = v.graph %}
+  <figure class="graph">
+    <svg viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Download rate, {{ g.span }}: {{ g.now }}, {{ g.peak }}">
+      <polygon class="graph-area" points="{{ g.area }}"/>
+      {% if let Some(y) = g.cap_y %}<line class="graph-cap" x1="0" x2="300" y1="{{ y }}" y2="{{ y }}"/>{% endif %}
+      <polyline class="graph-line" points="{{ g.line }}"/>
+    </svg>
+    <figcaption><span>{{ g.now }}</span>{% if !g.average.is_empty() %}<span>{{ g.average }}</span>{% endif %}<span>{{ g.peak }}</span><span class="graph-span">{{ g.span }}</span></figcaption>
+  </figure>
+  {% endif %}
+
   {% if let Some(message) = error %}<p class="error" role="alert">{{ message }}</p>{% endif %}
 
   {% if !v.paired %}

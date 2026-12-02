@@ -434,6 +434,65 @@ pub(crate) fn update_tasks(db: &Db, tasks: &[TaskInfo]) -> Result<()> {
     Ok(())
 }
 
+/// Give up on a watched change after this many refusals.
+const WATCH_SYNC_ATTEMPTS: i64 = 10;
+
+/// Sends queued watched changes to the hub.
+async fn deliver_watched(edge: &crate::Edge, control: &Connection) -> Result<()> {
+    let pending: Vec<(i64, i64, bool, i64)> = {
+        let db = edge.db();
+        let mut stmt = db.prepare_cached(
+            "SELECT w.item_id, i.hub_item_id, w.watched, w.attempts
+             FROM watch_sync w JOIN items i ON i.id = w.item_id ORDER BY w.updated_at LIMIT 50",
+        )?;
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?
+    };
+    for (item_id, hub_item_id, watched, attempts) in pending {
+        let reply = proto::call_raw(
+            control,
+            &Request::Watched {
+                item_id: hub_item_id,
+                watched,
+            },
+        )
+        .await?;
+        let db = edge.db();
+        match reply {
+            Response::Ok => {
+                // Only if it didn't change again meanwhile.
+                db.execute(
+                    "DELETE FROM watch_sync WHERE item_id = ?1 AND watched = ?2",
+                    params![item_id, i64::from(watched)],
+                )?;
+            }
+            Response::Error { message }
+                if message.starts_with("bad request") || attempts + 1 >= WATCH_SYNC_ATTEMPTS =>
+            {
+                tracing::warn!(item_id, "giving up passing on watched status: {message}");
+                db.execute(
+                    "DELETE FROM watch_sync WHERE item_id = ?1",
+                    params![item_id],
+                )?;
+            }
+            Response::Error { message } => {
+                tracing::debug!(
+                    item_id,
+                    "hub couldn't pass on watched status yet: {message}"
+                );
+                db.execute(
+                    "UPDATE watch_sync SET attempts = attempts + 1 WHERE item_id = ?1",
+                    params![item_id],
+                )?;
+            }
+            _ => bail!("unexpected reply to watched"),
+        }
+    }
+    Ok(())
+}
+
 /// The seeper's delivery step: send what's queued, then refresh open tasks
 /// if `poll_tasks`. Transport errors end the session; refusals are recorded.
 pub(crate) async fn deliver(
@@ -463,6 +522,7 @@ pub(crate) async fn deliver(
             _ => bail!("unexpected reply to a submit"),
         }
     }
+    deliver_watched(edge, control).await?;
     if poll_tasks {
         let ids = open_tasks(&edge.db())?;
         if !ids.is_empty() {

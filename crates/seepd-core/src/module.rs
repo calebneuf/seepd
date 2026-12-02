@@ -113,6 +113,17 @@ impl ModuleConfig {
         }
     }
 
+    /// Whether watched status from the edge is passed on to this source.
+    #[must_use]
+    pub fn sync_watched(&self) -> bool {
+        match self {
+            Self::Jellyfin(m) => m.sync_watched,
+            Self::Plex(m) => m.sync_watched,
+            Self::Tubearchivist(m) => m.sync_watched,
+            _ => false,
+        }
+    }
+
     /// Where the module points: a path, URL, or command. For display only;
     /// never includes secrets.
     #[must_use]
@@ -168,6 +179,15 @@ pub struct JellyfinModule {
     /// Default transform profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Tell the server when something is watched (or marked unwatched) on
+    /// the edge. Off by default: it is the only thing seepd ever changes
+    /// there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_watched: bool,
+    /// Jellyfin user whose watched status `sync_watched` updates. Default:
+    /// the first administrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// `kind = "plex"`.
@@ -183,6 +203,11 @@ pub struct PlexModule {
     /// Default transform profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Tell the server when something is watched (or marked unwatched) on
+    /// the edge. Off by default: it is the only thing seepd ever changes
+    /// there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_watched: bool,
 }
 
 /// `kind = "tubearchivist"`.
@@ -198,6 +223,11 @@ pub struct TubeArchivistModule {
     /// Default transform profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Tell the server when something is watched (or marked unwatched) on
+    /// the edge. Off by default: it is the only thing seepd ever changes
+    /// there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync_watched: bool,
 }
 
 /// `kind = "exec"`.

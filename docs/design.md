@@ -73,8 +73,12 @@ seepd edge pair|status       # pair once; read seep progress
   resume after any outage or reboot.
 - **Library**: assembled files on disk in a plain, human-browsable layout
   that Jellyfin/Kodi can also index if you prefer their players.
-- **Disk quota + eviction**: pinned items stay; watched/old items are evicted
-  LRU when space is needed.
+- **Storage**: a finished item lives once, as its library folder; the blob
+  store only holds bytes of items still arriving (its garbage collector
+  protects exactly those, so resume stays verified). Items can be deleted
+  from the page, or automatically a chosen time after being watched; items
+  marked Keep are never deleted automatically. Planned: a disk quota that
+  evicts the oldest watched items when space runs out.
 - **Web UI (LAN only)**: browse, play (native `<video>`/`<audio>`), read,
   see seep progress and ETA, pause, pair. Built in M3: served by `seepd edge`
   on port 8791, everything embedded in the binary. It only goes through
@@ -139,6 +143,7 @@ Added in M4:
 
 ```
 catalog                              -> catalog {modules, profiles}
+watched   {item_id, watched}         -> ok        passed to the source if sync_watched
 browse    {module, query, limit}     -> entries [Entry]       up to ~2 min
 submit    {request, spec}            -> submitted {task_ids}  idempotent per (edge, request)
 tasks     {ids}                      -> tasks [TaskInfo]

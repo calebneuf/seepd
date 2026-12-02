@@ -103,6 +103,17 @@ impl Module {
         Ok(entries)
     }
 
+    /// Marks entry `id` watched (or not) on the source. Returns `false` for
+    /// modules that have no notion of watched.
+    pub async fn set_watched(&self, id: &str, watched: bool) -> Result<bool> {
+        match self {
+            Self::Plex(m) => m.set_watched(id, watched).await.map(|()| true),
+            Self::Jellyfin(m) => m.set_watched(id, watched).await.map(|()| true),
+            Self::TubeArchivist(m) => m.set_watched(id, watched).await.map(|()| true),
+            Self::Folder(_) | Self::Podcast(_) | Self::Exec(_) => Ok(false),
+        }
+    }
+
     /// Fetches entry `id`'s original. Downloads go into `dir`, which the
     /// caller creates and later removes.
     pub async fn fetch(&self, id: &str, dir: &Path) -> Result<Fetched> {

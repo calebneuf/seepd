@@ -10,6 +10,7 @@ mod library;
 mod names;
 mod requests;
 mod seeper;
+mod storage;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -26,18 +27,58 @@ use seepd_link::proto::{self, Request};
 use seepd_link::{CONTROL_ALPN, Endpoint, EndpointAddr, PairTicket};
 use serde::{Deserialize, Serialize};
 
-pub use library::{LibEntry, Playback, library, save_progress, set_watched};
+pub use library::{LibEntry, Playback, library, pending_watch_sync, save_progress, set_watched};
 pub use names::safe_file_name;
 pub use requests::{
     HubLink, NewRequest, Queued, RequestStatus, cached_browse, cached_catalog, forget_request,
     forget_settled_requests, queue, requests, retry_request,
+};
+pub use storage::{
+    StorageSummary, delete_item, delete_watched_after, delete_watched_now,
+    set_delete_watched_after, set_kept, storage_summary,
 };
 
 /// Database migrations, oldest first. Append only.
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_library.sql"),
+    include_str!("../migrations/0003_storage.sql"),
+    include_str!("../migrations/0004_watch_sync.sql"),
 ];
+
+/// How often the blob store drops bytes of items that have finished (they
+/// live in the library by then).
+const GC_EVERY: Duration = Duration::from_secs(60);
+
+/// Garbage collection for the blob store that keeps only items still
+/// arriving. If the database can't be read, the run is skipped rather than
+/// risking an in-flight download.
+fn gc_config(dir: PathBuf) -> iroh_blobs::store::GcConfig {
+    use iroh_blobs::store::{ProtectCb, ProtectOutcome};
+    let protect: ProtectCb = std::sync::Arc::new(move |live| {
+        let dir = dir.clone();
+        Box::pin(async move {
+            match tokio::task::spawn_blocking(move || storage::in_flight_hashes(&dir)).await {
+                Ok(Ok(hashes)) => {
+                    live.extend(hashes);
+                    ProtectOutcome::Continue
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!("blob clean-up skipped: {e:#}");
+                    ProtectOutcome::Abort
+                }
+                Err(e) => {
+                    tracing::warn!("blob clean-up skipped: {e}");
+                    ProtectOutcome::Abort
+                }
+            }
+        })
+    });
+    iroh_blobs::store::GcConfig {
+        interval: GC_EVERY,
+        add_protected: Some(protect),
+    }
+}
 
 /// The edge's directory inside the data dir.
 pub const DIR: &str = "edge";
@@ -216,6 +257,17 @@ pub struct LinkStats {
     /// Why the hub can't be reached, when `state` is `offline`.
     #[serde(default)]
     pub error: Option<String>,
+    /// Recent receive rate for a graph, kbit/s, oldest first, one sample
+    /// every `sample_secs`.
+    #[serde(default)]
+    pub history_kbps: Vec<u32>,
+    /// Seconds between `history_kbps` samples.
+    #[serde(default)]
+    pub sample_secs: u32,
+    /// Mean receive rate over recent transferring time (bits/s); steadier
+    /// than `throughput_bps` for arrival estimates. 0 if unknown.
+    #[serde(default)]
+    pub average_bps: u64,
 }
 
 impl LinkStats {
@@ -223,6 +275,17 @@ impl LinkStats {
     #[must_use]
     pub fn is_fresh(&self, now_unix: i64) -> bool {
         now_unix.saturating_sub(self.updated_at) <= 15
+    }
+
+    /// The rate to estimate arrival times with: the recent average, or the
+    /// current rate until there is one.
+    #[must_use]
+    pub fn estimate_bps(&self) -> u64 {
+        if self.average_bps > 0 {
+            self.average_bps
+        } else {
+            self.throughput_bps
+        }
     }
 }
 
@@ -241,6 +304,8 @@ pub struct ItemStatus {
     pub size: u64,
     /// Verified bytes on disk.
     pub have: u64,
+    /// Unix time the first byte was asked for, once seeping has begun.
+    pub started_at: Option<i64>,
 }
 
 /// Overall edge status.
@@ -267,7 +332,7 @@ impl EdgeStatus {
     #[must_use]
     pub fn eta_secs(&self) -> Option<u64> {
         let link = self.link.as_ref().filter(|l| l.is_fresh(self.now))?;
-        let bytes_per_sec = link.throughput_bps / 8;
+        let bytes_per_sec = link.estimate_bps() / 8;
         if bytes_per_sec == 0 {
             return None;
         }
@@ -291,7 +356,7 @@ pub fn status(config: &Config) -> Result<EdgeStatus> {
         .map(|addr| addr.id.to_string());
     let mut stmt = db.prepare(
         "SELECT i.id, i.title, i.state, i.kind,
-                coalesce(sum(b.size), 0), coalesce(sum(b.have_bytes), 0)
+                coalesce(sum(b.size), 0), coalesce(sum(b.have_bytes), 0), i.started_at
          FROM items i LEFT JOIN item_blobs b ON b.item_id = i.id
          GROUP BY i.id ORDER BY i.id DESC",
     )?;
@@ -304,6 +369,7 @@ pub fn status(config: &Config) -> Result<EdgeStatus> {
                 kind: r.get(3)?,
                 size: u64::try_from(r.get::<_, i64>(4)?).unwrap_or(0),
                 have: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+                started_at: r.get(6)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -412,7 +478,10 @@ impl Edge {
     async fn open(config: &Config, link: HubLink) -> Result<Self> {
         let dir = edge_dir(config)?;
         let db = open_db(&dir)?;
-        let store = FsStore::load(dir.join("blobs"))
+        let blobs = dir.join("blobs");
+        let mut options = iroh_blobs::store::fs::options::Options::new(&blobs);
+        options.gc = Some(gc_config(dir.clone()));
+        let store = FsStore::load_with_opts(blobs.join("blobs.db"), options)
             .await
             .context("opening blob store (is another `seepd edge` already running?)")?;
         let endpoint = bind_endpoint(config, &dir).await?;

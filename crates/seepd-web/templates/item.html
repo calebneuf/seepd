@@ -5,7 +5,7 @@
 <main class="page wide item">
   <a class="back" href="{{ back_href }}">← {{ back_label }}</a>
 
-  <div class="stage" id="stage" data-item="{{ id }}" data-resume="{{ resume_at }}" data-resume-label="{{ resume_label }}" data-resume-mode="{{ prefs.resume.as_str() }}" data-speed="{{ prefs.speed }}" data-autoplay-next="{% if prefs.autoplay_next %}1{% else %}0{% endif %}" data-countdown="{{ prefs.countdown_secs }}"{% if let Some(n) = next %} data-next="{{ n.href }}" data-next-title="{{ n.subtitle }}"{% endif %}>
+  <div class="stage" id="stage" data-item="{{ id }}" data-title="{{ title }}" data-resume="{{ resume_at }}" data-resume-label="{{ resume_label }}" data-resume-mode="{{ prefs.resume.as_str() }}" data-speed="{{ prefs.speed }}" data-skip-back="{{ prefs.skip_back }}" data-skip-forward="{{ prefs.skip_forward }}" data-autoplay-next="{% if prefs.autoplay_next %}1{% else %}0{% endif %}" data-countdown="{{ prefs.countdown_secs }}"{% if let Some(n) = next %} data-next="{{ n.href }}" data-next-title="{{ n.subtitle }}"{% endif %}>
     {% match media %}
     {% when Media::Video %}
     <video class="player" src="{{ main_url }}" controls preload="metadata" playsinline{% if let Some(c) = cover %} poster="{{ c }}"{% endif %}></video>
@@ -22,7 +22,7 @@
     <div class="overlay" hidden></div>
   </div>
 
-  {% if playable %}
+  {% if playable && !is_video %}
   <div class="deck" aria-label="Player controls">
     <button type="button" data-skip="-{{ prefs.skip_back }}" title="Back {{ prefs.skip_back }} seconds (J)">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.3-5.6M4 4v4h4"/></svg>{{ prefs.skip_back }}s
@@ -35,7 +35,11 @@
         {% for o in speed_options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.value }}×</option>{% endfor %}
       </select>
     </label>
-    <span class="deck-gap"></span>
+  </div>
+  {% endif %}
+
+  <div class="deck keep-deck">
+    {% if playable %}
     <form method="post" action="/items/{{ id }}/watched">
       {% if watched %}
       <button name="watched" value="0">Mark not watched</button>
@@ -43,8 +47,22 @@
       <button name="watched" value="1">Mark watched</button>
       {% endif %}
     </form>
+    {% endif %}
+    {% if auto_delete %}
+    <form method="post" action="/items/{{ id }}/keep">
+      {% if kept %}
+      <button name="keep" value="0" aria-pressed="true" class="on" title="Kept: not deleted after watching">Kept</button>
+      {% else %}
+      <button name="keep" value="1" aria-pressed="false" title="Don't delete this after watching">Keep</button>
+      {% endif %}
+    </form>
+    {% endif %}
+    <span class="deck-gap"></span>
+    <form method="post" action="/items/{{ id }}/delete" data-confirm="Delete this from the edge? It would have to seep again to watch it.">
+      <input type="hidden" name="back" value="{{ back_href }}">
+      <button type="submit" class="danger">Delete from this edge</button>
+    </form>
   </div>
-  {% endif %}
 
   <header class="item-head">
     {% if let Some(name) = series_name %}<a class="kicker" href="{{ series_href }}">{{ name }}</a>{% endif %}

@@ -68,6 +68,18 @@ Small, shippable milestones. Each one is useful on its own.
 - ✅ Player: resume where you left off (ask / always / never), progress
   shared across devices, autoplay next with countdown, skip buttons,
   speed, keyboard keys, mark watched
+- ✅ Live rate in the corner of every page; a rate graph on the home page;
+  arrival estimates from the recent average rate, with elapsed time per
+  download and start estimates for waiting ones
+- ✅ Storage: finished items are stored once (blob store keeps only what is
+  arriving); delete from the page; delete automatically after watching
+  (right away to a month after); Keep to exempt an item
+- ✅ Plex libraries (Movies, TV Shows, Music) browsable as folders; module
+  icons on "Get more"
+- ✅ Plex-style video controls (seek with time tips, skip, volume, speed
+  menu, next, picture in picture, full screen; fade while playing)
+- ✅ Watched status back to Plex, Jellyfin, and TubeArchivist
+  (`sync_watched`), queued on the edge so it survives outages
 - Tested: protocol and outbox end to end against a real hub (folder module),
   page rendering, grouping and estimate logic; by hand in a browser with a
   folder and an exec adapter. Not yet against live Plex/Jellyfin/TA.

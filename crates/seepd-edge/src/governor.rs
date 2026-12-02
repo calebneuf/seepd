@@ -6,6 +6,7 @@
 //!
 //! It also publishes live link stats to the database for `seepd edge status`.
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -23,6 +24,10 @@ use crate::{Edge, KEY_LINK_STATS, LinkStats, set_state};
 const RESEND_THRESHOLD: f64 = 0.05;
 /// Smoothing for the throughput estimate (weight of the newest sample).
 const THROUGHPUT_ALPHA: f64 = 0.3;
+/// Samples kept for the speed graph (5 minutes at the default 2 s tick).
+const HISTORY_LEN: usize = 150;
+/// Transferring samples averaged for arrival estimates (10 minutes at 2 s).
+const AVERAGE_LEN: usize = 300;
 
 /// Rate state that survives reconnects.
 pub(crate) struct Governor {
@@ -33,6 +38,10 @@ pub(crate) struct Governor {
     last_tick: Instant,
     throughput_bps: f64,
     last_rtt: Option<Duration>,
+    /// Recent throughput for the graph, kbit/s, oldest first.
+    history: VecDeque<u32>,
+    /// Throughput while transferring and not paused, for the average.
+    moving: VecDeque<f64>,
 }
 
 impl Governor {
@@ -44,6 +53,8 @@ impl Governor {
             last_tick: Instant::now(),
             throughput_bps: 0.0,
             last_rtt: None,
+            history: VecDeque::with_capacity(HISTORY_LEN),
+            moving: VecDeque::with_capacity(AVERAGE_LEN),
         }
     }
 
@@ -93,6 +104,7 @@ impl Governor {
         }
 
         self.update_throughput(edge.received.load(Ordering::Relaxed));
+        self.record(busy && ceiling.0 > 0);
         let stats = LinkStats {
             state: if paused {
                 "paused"
@@ -109,9 +121,37 @@ impl Governor {
             base_rtt_ms: self.controller.base_rtt().map(|d| d.as_millis() as u64),
             updated_at: now_unix,
             error: None,
+            history_kbps: self.history.iter().copied().collect(),
+            sample_secs: u32::try_from(config.adaptive.probe_every.0.as_secs().max(1)).unwrap_or(2),
+            average_bps: self.average_bps(),
         };
         set_state(&edge.db(), KEY_LINK_STATS, &serde_json::to_string(&stats)?)?;
         Ok(())
+    }
+
+    /// Adds this tick's throughput to the graph, and to the average when
+    /// something is actually transferring (pauses and idle time would drag
+    /// the estimate down for no reason).
+    fn record(&mut self, moving: bool) {
+        if self.history.len() == HISTORY_LEN {
+            self.history.pop_front();
+        }
+        self.history
+            .push_back((self.throughput_bps / 1000.0).round() as u32);
+        if moving {
+            if self.moving.len() == AVERAGE_LEN {
+                self.moving.pop_front();
+            }
+            self.moving.push_back(self.throughput_bps);
+        }
+    }
+
+    /// Mean throughput over recent transferring time, bits/s.
+    fn average_bps(&self) -> u64 {
+        if self.moving.is_empty() {
+            return 0;
+        }
+        (self.moving.iter().sum::<f64>() / self.moving.len() as f64) as u64
     }
 
     fn update_throughput(&mut self, total_bytes: u64) {
@@ -154,6 +194,21 @@ pub(crate) fn unix_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_and_average() {
+        let mut g = Governor::new(&EdgeConfig::default());
+        for (bps, moving) in [(100_000.0, true), (300_000.0, true), (0.0, false)] {
+            g.throughput_bps = bps;
+            g.record(moving);
+        }
+        assert_eq!(g.history, [100, 300, 0]);
+        assert_eq!(g.average_bps(), 200_000, "idle time doesn't count");
+        for _ in 0..HISTORY_LEN + 5 {
+            g.record(false);
+        }
+        assert_eq!(g.history.len(), HISTORY_LEN);
+    }
 
     #[test]
     fn resend_only_on_meaningful_change() {

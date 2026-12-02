@@ -29,6 +29,25 @@
     </fieldset>
   </form>
 
+  <section class="settings" id="storage">
+    <h2 class="section-h">Storage</h2>
+    <p class="detail">{{ storage.items }} {% if storage.items == 1 %}thing{% else %}things{% endif %} here, {{ storage_bytes }}.{% if storage.watched_items > 0 %} {{ storage.watched_items }} watched ({{ watched_bytes }}).{% endif %}{% if storage.incoming_bytes > 0 %} {{ incoming_bytes }} still on the way.{% endif %}</p>
+    <form class="settings-row" method="post" action="/storage">
+      <label>Delete things after you've watched them
+        <select name="delete_after">
+          {% for o in delete_options %}<option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="act">Save</button>
+    </form>
+    <p class="hint">Counts as watched once you reach the end (or mark it watched). Anything marked Keep on its page stays. This also applies to things you've already watched.{% if storage.kept_items > 0 %} {{ storage.kept_items }} kept.{% endif %}</p>
+    {% if storage.watched_items > 0 %}
+    <form method="post" action="/storage/delete-watched" data-confirm="Delete everything you've watched (except kept items) from this edge now?">
+      <button type="submit" class="danger">Delete everything watched now</button>
+    </form>
+    {% endif %}
+  </section>
+
   <section class="settings">
     <h2 class="section-h">Hub</h2>
     {% if let Some(id) = hub %}

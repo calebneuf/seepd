@@ -68,6 +68,15 @@ pub enum Request {
         /// What to fetch.
         spec: TaskSpec,
     },
+    /// The edge's viewer finished (or un-finished) an item. The hub passes
+    /// it on to the item's source if that module has `sync_watched` on.
+    /// Answered with `Ok`, also when there is nothing to tell.
+    Watched {
+        /// The hub's item ID (from the manifest).
+        item_id: i64,
+        /// Watched to the end, or marked not watched.
+        watched: bool,
+    },
     /// Current state of tasks by ID. Answered with `Tasks`; unknown IDs are
     /// left out.
     Tasks {

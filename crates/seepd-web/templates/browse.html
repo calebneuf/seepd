@@ -3,10 +3,10 @@
 {% block body %}
 <main class="page">
   <a class="back" href="/get">← Get more</a>
-  <h1 class="headline">{{ heading }}</h1>
+  <h1 class="headline with-icon">{{ icon|safe }}<span>{{ heading }}</span></h1>
   <div class="chips">{% for s in starts %}<a href="{{ s.href }}">{{ s.label }}</a>{% endfor %}</div>
   <form class="search" action="{{ module_href }}" method="get">
-    <input type="search" name="q" value="{{ query }}" placeholder="Search {{ module }}" aria-label="Search {{ module }}">
+    <input type="search" name="q" value="{{ search_value }}" placeholder="Search {{ module }}" aria-label="Search {{ module }}">
     <button type="submit">Search</button>
   </form>
   {% if let Some(f) = flash %}<p class="flash" role="status">{{ f }} <a href="/queue">See the queue</a></p>{% endif %}

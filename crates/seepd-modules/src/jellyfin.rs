@@ -30,6 +30,8 @@ pub struct Jellyfin {
     http: Client,
     base: String,
     key: String,
+    /// User name for watched status; `None` picks the first admin.
+    user: Option<String>,
 }
 
 impl Jellyfin {
@@ -38,7 +40,54 @@ impl Jellyfin {
             http: http::client()?,
             base: cfg.url.trim_end_matches('/').to_owned(),
             key: cfg.api_key.resolve().map_err(anyhow::Error::msg)?,
+            user: cfg.user.clone(),
         })
+    }
+
+    fn auth(&self, req: RequestBuilder) -> RequestBuilder {
+        req.header(
+            "Authorization",
+            format!("MediaBrowser Token=\"{}\"", self.key),
+        )
+    }
+
+    /// The ID of the user whose watched status is updated.
+    async fn user_id(&self) -> Result<String> {
+        let reply = http::json(self.get("/Users")).await?;
+        let users = reply.as_array().map_or(&[][..], Vec::as_slice);
+        let found = match &self.user {
+            Some(name) => users.iter().find(|u| {
+                u.get("Name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            }),
+            None => users.iter().find(|u| {
+                u.pointer("/Policy/IsAdministrator")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            }),
+        };
+        let user = found.with_context(|| match &self.user {
+            Some(name) => format!("Jellyfin has no user named {name:?}"),
+            None => "Jellyfin has no administrator; set `user` on this module".to_owned(),
+        })?;
+        http::str_of(user, "Id").context("Jellyfin user without an ID")
+    }
+
+    /// Marks an item played or unplayed for the configured user.
+    pub async fn set_watched(&self, id: &str, watched: bool) -> Result<()> {
+        if id.contains(':') {
+            bail!("{id} is a folder, not an item");
+        }
+        let uid = self.user_id().await?;
+        let url = format!("{}/Users/{uid}/PlayedItems/{id}", self.base);
+        let req = if watched {
+            self.http.post(url)
+        } else {
+            self.http.delete(url)
+        };
+        http::send(self.auth(req)).await?;
+        Ok(())
     }
 
     fn get(&self, path: &str) -> RequestBuilder {
@@ -267,10 +316,34 @@ mod tests {
             .into_response()
     }
 
+    async fn users(h: HeaderMap) -> impl IntoResponse {
+        if !authed(&h) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        axum::Json(json!([
+            {"Name": "kid", "Id": "u2", "Policy": {"IsAdministrator": false}},
+            {"Name": "Admin", "Id": "u1", "Policy": {"IsAdministrator": true}}
+        ]))
+        .into_response()
+    }
+
+    async fn played(h: HeaderMap, AxPath((user, id)): AxPath<(String, String)>) -> StatusCode {
+        if authed(&h) && user == "u1" && id == "e1" {
+            StatusCode::OK
+        } else {
+            StatusCode::NOT_FOUND
+        }
+    }
+
     async fn server() -> String {
         let app = Router::new()
             .route("/Items", get(items))
-            .route("/Items/{id}/Download", get(download));
+            .route("/Items/{id}/Download", get(download))
+            .route("/Users", get(users))
+            .route(
+                "/Users/{user}/PlayedItems/{id}",
+                axum::routing::post(played).delete(played),
+            );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -283,6 +356,8 @@ mod tests {
             url,
             api_key: Secret(key.into()),
             profile: None,
+            sync_watched: true,
+            user: None,
         })
         .unwrap()
     }
@@ -309,6 +384,10 @@ mod tests {
         assert_eq!(got.meta.series.as_deref(), Some("Demo Show"));
         assert_eq!(got.meta.episode, Some(2));
         assert!(m.fetch("series:s1", dir.path()).await.is_err());
+
+        m.set_watched("e1", true).await.unwrap();
+        m.set_watched("e1", false).await.unwrap();
+        assert!(m.set_watched("nope", true).await.is_err());
 
         let err = module(url, "wrong").list(None, 5).await.unwrap_err();
         assert!(format!("{err:#}").contains("API key"), "{err:#}");

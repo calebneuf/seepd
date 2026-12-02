@@ -96,6 +96,13 @@ async fn handle(jobs: &Arc<Jobs>, remote: EndpointId, request: Request) -> Respo
                 Err(err) => Response::error(format!("{err:#}")),
             }
         }
+        Request::Watched { item_id, watched } => match jobs.set_watched(item_id, watched).await {
+            Ok(()) => Response::Ok,
+            Err(err) => {
+                tracing::warn!(item_id, watched, "can't pass on watched status: {err:#}");
+                Response::error(format!("{err:#}"))
+            }
+        },
         Request::Tasks { ids } => {
             let ids: Vec<i64> = ids.into_iter().take(1000).collect();
             match hub.tasks_by_id(&ids) {

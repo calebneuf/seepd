@@ -706,6 +706,7 @@ mod tests {
             cover: None,
             created_at: 1000 + id,
             playback: None,
+            kept: false,
         }
     }
 

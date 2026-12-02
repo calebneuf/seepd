@@ -89,6 +89,49 @@
     });
   }
 
+  // ---- corner speed --------------------------------------------------------
+
+  const speedNow = document.querySelector("[data-speed-now]");
+  if (speedNow) {
+    const rate = (bps) => {
+      if (bps >= 1e9) return `${(bps / 1e9).toFixed(1)} Gbps`;
+      if (bps >= 1e6) return `${(bps / 1e6).toFixed(1)} Mbps`;
+      if (bps >= 1e3) return `${Math.round(bps / 1e3)} kbps`;
+      return `${bps} bps`;
+    };
+    // Same wording as view::speed_now on the server.
+    const show = (s) => {
+      const link = s.link && s.now - s.link.updated_at <= 15 ? s.link : null;
+      let text;
+      let mood;
+      if (!s.hub) [text, mood] = ["Not paired", "stopped"];
+      else if (!link) [text, mood] = ["Not running", "stopped"];
+      else if (link.state === "offline") [text, mood] = ["Offline", "offline"];
+      else if (link.state === "paused") [text, mood] = ["Paused", "paused"];
+      else if (link.state === "seeping") [text, mood] = [`↓ ${rate(link.throughput_bps)}`, "seeping"];
+      else [text, mood] = ["Idle", "idle"];
+      if (speedNow.textContent !== text) speedNow.textContent = text;
+      speedNow.dataset.mood = mood;
+    };
+    const tick = async () => {
+      if (document.hidden) return;
+      try {
+        const r = await fetch("/api/status", { cache: "no-store" });
+        if (r.ok) show(await r.json());
+      } catch {
+        // Try again next tick.
+      }
+    };
+    setInterval(tick, 3000);
+  }
+
+  // Forms that ask first (delete buttons).
+  for (const form of document.querySelectorAll("form[data-confirm]")) {
+    form.addEventListener("submit", (event) => {
+      if (!window.confirm(form.dataset.confirm)) event.preventDefault();
+    });
+  }
+
   // ---- picker ------------------------------------------------------------
 
   const picker = document.getElementById("picker");

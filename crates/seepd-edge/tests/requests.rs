@@ -163,6 +163,14 @@ async fn picks_from_the_edge_arrive_shelved() {
         .clone()
         .unwrap();
     assert!(p.finished && p.resume_at().is_none());
+    // Finishing queues a watched note; the hub takes it (a folder module
+    // has nothing to tell, which still counts as delivered).
+    assert_eq!(seepd_edge::pending_watch_sync(&edge_cfg).unwrap(), 1);
+    link.wake();
+    eventually("the watched note to reach the hub", || {
+        (seepd_edge::pending_watch_sync(&edge_cfg).unwrap() == 0).then_some(())
+    })
+    .await;
     seepd_edge::set_watched(&edge_cfg, entry.id, false).unwrap();
     assert!(
         seepd_edge::library(&edge_cfg).unwrap()[0]
@@ -170,6 +178,41 @@ async fn picks_from_the_edge_arrive_shelved() {
             .is_none()
     );
     seepd_edge::save_progress(&edge_cfg, 9999, 1.0, None).unwrap();
+
+    // Storage: kept items survive "delete watched"; others go, folder too.
+    let folder = seepd_edge::status(&edge_cfg)
+        .unwrap()
+        .library
+        .join(entry.id.to_string());
+    assert!(folder.exists());
+    let summary = seepd_edge::storage_summary(&edge_cfg).unwrap();
+    assert_eq!((summary.items, summary.watched_items), (1, 0));
+    seepd_edge::save_progress(&edge_cfg, entry.id, 1000.0, Some(1000.0)).unwrap();
+    seepd_edge::set_kept(&edge_cfg, entry.id, true).unwrap();
+    assert_eq!(
+        seepd_edge::delete_watched_now(&edge_cfg).unwrap(),
+        0,
+        "kept"
+    );
+    seepd_edge::set_kept(&edge_cfg, entry.id, false).unwrap();
+    assert_eq!(
+        seepd_edge::storage_summary(&edge_cfg)
+            .unwrap()
+            .watched_items,
+        1
+    );
+    assert_eq!(seepd_edge::delete_watched_now(&edge_cfg).unwrap(), 1);
+    assert!(!folder.exists(), "files removed");
+    assert!(seepd_edge::library(&edge_cfg).unwrap().is_empty());
+    assert!(
+        !seepd_edge::delete_item(&edge_cfg, entry.id).unwrap(),
+        "already gone"
+    );
+    seepd_edge::set_delete_watched_after(&edge_cfg, Some(3)).unwrap();
+    assert_eq!(
+        seepd_edge::delete_watched_after(&edge_cfg).unwrap(),
+        Some(3)
+    );
 
     stop.send(()).ok();
     seeper.await.unwrap().unwrap();

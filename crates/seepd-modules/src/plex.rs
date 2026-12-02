@@ -2,9 +2,13 @@
 //! `X-Plex-Token`.
 //!
 //! Browse queries:
-//! - none: recently added
+//! - none: the server's libraries (Movies, TV Shows, ...) as folders, then
+//!   recently added
+//! - `sections`: just the libraries
+//! - `section:<key>`: everything in one library, A to Z (shows and artists
+//!   come back as folders)
 //! - text: search (shows and seasons come back as folders)
-//! - `show:<key>` / `season:<key>`: every episode in it, in order
+//! - `show:<key>` / `season:<key>`: every episode (or track) in it, in order
 //!
 //! Fetching downloads the original part file; pick a profile to shrink it
 //! on the hub before it seeps. Use the server's LAN address
@@ -54,6 +58,18 @@ impl Plex {
             Some(q) if q.starts_with("season:") => {
                 http::json(self.get(&format!("/library/metadata/{}/children", &q[7..]))).await?
             }
+            Some("sections") => return self.sections().await,
+            Some(q) if q.starts_with("section:") => {
+                http::json(
+                    self.get(&format!("/library/sections/{}/all", &q["section:".len()..]))
+                        .query(&[
+                            ("sort", "titleSort"),
+                            ("X-Plex-Container-Start", "0"),
+                            ("X-Plex-Container-Size", &size),
+                        ]),
+                )
+                .await?
+            }
             Some(q) => {
                 let reply = http::json(
                     self.get("/hubs/search")
@@ -74,17 +90,63 @@ impl Plex {
                 return Ok(items);
             }
             None => {
-                http::json(self.get("/library/recentlyAdded").query(&[
+                let mut out = self.sections().await?;
+                let recent = http::json(self.get("/library/recentlyAdded").query(&[
                     ("X-Plex-Container-Start", "0"),
                     ("X-Plex-Container-Size", &size),
                 ]))
-                .await?
+                .await?;
+                out.extend(container(&recent, "Metadata").iter().filter_map(to_entry));
+                return Ok(out);
             }
         };
         Ok(container(&reply, "Metadata")
             .iter()
             .filter_map(to_entry)
             .collect())
+    }
+
+    /// The server's libraries that hold something seepd can fetch.
+    async fn sections(&self) -> Result<Vec<Entry>> {
+        let reply = http::json(self.get("/library/sections")).await?;
+        Ok(container(&reply, "Directory")
+            .iter()
+            .filter_map(|d| {
+                let what = match d.get("type").and_then(Value::as_str)? {
+                    "movie" => "Movies",
+                    "show" => "TV",
+                    "artist" => "Music",
+                    _ => return None,
+                };
+                Some(Entry {
+                    id: format!("section:{}", http::str_of(d, "key")?),
+                    title: http::str_of(d, "title").unwrap_or_else(|| what.to_owned()),
+                    kind: "folder".into(),
+                    group: Some(format!("{what} library")),
+                    size: None,
+                    date: None,
+                    duration_secs: None,
+                })
+            })
+            .collect())
+    }
+
+    /// Marks an item played or unplayed for the token's user.
+    pub async fn set_watched(&self, key: &str, watched: bool) -> Result<()> {
+        if key.contains(':') {
+            bail!("{key} is a folder, not an item");
+        }
+        let path = if watched {
+            "/:/scrobble"
+        } else {
+            "/:/unscrobble"
+        };
+        http::send(
+            self.get(path)
+                .query(&[("key", key), ("identifier", "com.plexapp.plugins.library")]),
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn fetch(&self, key: &str, dir: &Path) -> Result<Fetched> {
@@ -198,7 +260,13 @@ fn to_entry(item: &Value) -> Option<Entry> {
     let num = |k: &str| item.get(k).and_then(Value::as_u64);
     let grandparent = http::str_of(item, "grandparentTitle");
     let (id, kind, title, group) = match item.get("type").and_then(Value::as_str)? {
-        "show" => (format!("show:{key}"), "folder", title, None),
+        "show" | "artist" => (format!("show:{key}"), "folder", title, None),
+        "album" => (
+            format!("season:{key}"),
+            "folder",
+            title,
+            http::str_of(item, "parentTitle"),
+        ),
         "season" => {
             let show = http::str_of(item, "parentTitle");
             let t = match &show {
@@ -254,7 +322,7 @@ fn to_entry(item: &Value) -> Option<Entry> {
 #[cfg(test)]
 mod tests {
     use axum::Router;
-    use axum::extract::Path as AxPath;
+    use axum::extract::{Path as AxPath, Query};
     use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::routing::get;
@@ -299,6 +367,37 @@ mod tests {
         axum::Json(json!({"MediaContainer":{"Metadata":[episode()]}})).into_response()
     }
 
+    async fn sections(h: HeaderMap) -> impl IntoResponse {
+        if !ok(&h) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        axum::Json(json!({"MediaContainer":{"Directory":[
+            {"key":"1","title":"Movies","type":"movie"},
+            {"key":"2","title":"TV Shows","type":"show"},
+            {"key":"3","title":"Photos","type":"photo"}
+        ]}}))
+        .into_response()
+    }
+
+    async fn section_all(h: HeaderMap, AxPath(key): AxPath<String>) -> impl IntoResponse {
+        if !ok(&h) || key != "2" {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        axum::Json(json!({"MediaContainer":{"Metadata":[
+            {"ratingKey":"7","type":"show","title":"Demo Show"}
+        ]}}))
+        .into_response()
+    }
+
+    async fn scrobble(h: HeaderMap, Query(q): Query<Vec<(String, String)>>) -> impl IntoResponse {
+        let has = |k: &str, v: &str| q.iter().any(|(a, b)| a == k && b == v);
+        if ok(&h) && has("key", "101") && has("identifier", "com.plexapp.plugins.library") {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_REQUEST
+        }
+    }
+
     async fn part(h: HeaderMap) -> impl IntoResponse {
         if !ok(&h) {
             return StatusCode::UNAUTHORIZED.into_response();
@@ -308,8 +407,14 @@ mod tests {
 
     #[tokio::test]
     async fn browses_searches_and_downloads() {
+        // Plex's own paths start with `/:/`.
         let app = Router::new()
+            .without_v07_checks()
             .route("/library/recentlyAdded", get(recent))
+            .route("/library/sections", get(sections))
+            .route("/:/scrobble", get(scrobble))
+            .route("/:/unscrobble", get(scrobble))
+            .route("/library/sections/{key}/all", get(section_all))
             .route("/hubs/search", get(search))
             .route("/library/metadata/{key}", get(meta))
             .route("/library/parts/9/1/file.mkv", get(part));
@@ -321,12 +426,26 @@ mod tests {
             url: format!("http://{addr}"),
             token: Secret("ptok".into()),
             profile: None,
+            sync_watched: true,
         })
         .unwrap();
 
-        let recent = m.list(None, 10).await.unwrap();
-        assert_eq!(recent[0].title, "Demo Show S01E03 Pilot");
-        assert_eq!(recent[0].size, Some(10));
+        let home = m.list(None, 10).await.unwrap();
+        assert_eq!(home[0].id, "section:1", "libraries first");
+        assert_eq!(home[1].title, "TV Shows");
+        assert_eq!(home[1].kind, "folder");
+        assert_eq!(
+            home[2].title, "Demo Show S01E03 Pilot",
+            "then recently added"
+        );
+        assert_eq!(home[2].size, Some(10));
+        assert_eq!(
+            m.list(Some("sections"), 10).await.unwrap().len(),
+            2,
+            "no photos"
+        );
+        let shows = m.list(Some("section:2"), 10).await.unwrap();
+        assert_eq!(shows[0].id, "show:7");
 
         let found = m.list(Some("demo"), 10).await.unwrap();
         assert_eq!(found.len(), 2);
@@ -343,5 +462,10 @@ mod tests {
         assert_eq!(got.meta.name.as_deref(), Some("Pilot"));
         assert!(got.cover.is_none(), "no art, no cover");
         assert!(m.fetch("show:7", dir.path()).await.is_err());
+
+        m.set_watched("101", true).await.unwrap();
+        m.set_watched("101", false).await.unwrap();
+        assert!(m.set_watched("102", true).await.is_err());
+        assert!(m.set_watched("show:7", true).await.is_err());
     }
 }

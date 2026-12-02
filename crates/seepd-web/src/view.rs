@@ -28,6 +28,8 @@ pub struct Live {
     pub paused: bool,
     /// Items still arriving, oldest work first.
     pub incoming: Vec<Row>,
+    /// Recent receive rate, when the seeper is running.
+    pub graph: Option<Graph>,
     /// Finished items, newest first.
     pub library: Vec<Row>,
 }
@@ -70,12 +72,90 @@ fn is_incoming(item: &ItemStatus) -> bool {
     item.state == "pending" || item.state == "seeping"
 }
 
+/// A speed graph, drawn as SVG in a 300×60 box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Graph {
+    /// `points` for the line.
+    pub line: String,
+    /// `points` for the filled area under it.
+    pub area: String,
+    /// Height of the cap line, if there is a cap.
+    pub cap_y: Option<u32>,
+    /// `Now 320 kbps`.
+    pub now: String,
+    /// `Average 290 kbps`, or empty.
+    pub average: String,
+    /// `Peak 410 kbps`.
+    pub peak: String,
+    /// `Last 5 min`.
+    pub span: String,
+}
+
+const GRAPH_W: u64 = 300;
+const GRAPH_H: u64 = 60;
+
+/// Builds the graph from link stats. `None` until there are two samples.
+#[must_use]
+pub fn graph(link: &seepd_edge::LinkStats) -> Option<Graph> {
+    let h = &link.history_kbps;
+    if h.len() < 2 {
+        return None;
+    }
+    let peak = u64::from(h.iter().copied().max().unwrap_or(0));
+    let cap = link.ceiling_bps / 1000;
+    // Scale to the cap when there is one, so the headroom shows.
+    let top = peak.max(cap).max(1);
+    let step = GRAPH_W as f64 / (h.len() - 1) as f64;
+    let y = |kbps: u64| GRAPH_H as f64 - (kbps.min(top) as f64 / top as f64) * (GRAPH_H - 2) as f64;
+    let line: Vec<String> = h
+        .iter()
+        .enumerate()
+        .map(|(i, v)| format!("{:.1},{:.1}", i as f64 * step, y(u64::from(*v))))
+        .collect();
+    let line = line.join(" ");
+    let area = format!("0,{GRAPH_H} {line} {GRAPH_W},{GRAPH_H}");
+    let span_secs = u64::from(link.sample_secs.max(1)) * (h.len() as u64 - 1);
+    Some(Graph {
+        line,
+        area,
+        cap_y: (cap > 0 && cap >= peak).then(|| y(cap).round() as u32),
+        now: format!("Now {}", Rate(link.throughput_bps).human()),
+        average: if link.average_bps > 0 {
+            format!("Average {}", Rate(link.average_bps).human())
+        } else {
+            String::new()
+        },
+        peak: format!("Peak {}", Rate(peak * 1000).human()),
+        span: format!("Last {}", human_secs(span_secs)),
+    })
+}
+
+/// The small rate readout in the corner: text and a mood for colour.
+#[must_use]
+pub fn speed_now(status: &EdgeStatus) -> (String, &'static str) {
+    match status.link.as_ref().filter(|l| l.is_fresh(status.now)) {
+        _ if status.hub.is_none() => ("Not paired".to_owned(), "stopped"),
+        None => ("Not running".to_owned(), "stopped"),
+        Some(l) if l.state == "offline" => ("Offline".to_owned(), "offline"),
+        Some(l) if l.state == "paused" => ("Paused".to_owned(), "paused"),
+        Some(l) if l.state == "seeping" => {
+            (format!("↓ {}", Rate(l.throughput_bps).human()), "seeping")
+        }
+        Some(_) => ("Idle".to_owned(), "idle"),
+    }
+}
+
 /// Builds the live view from a status snapshot.
 #[must_use]
 pub fn live(status: &EdgeStatus) -> Live {
     let link = status.link.as_ref().filter(|l| l.is_fresh(status.now));
     let paused = status.paused_until.is_some();
 
+    // Bytes per second to estimate with: the recent average, steadier than
+    // the instant rate.
+    let rate = link
+        .filter(|l| l.state == "seeping" || l.state == "idle")
+        .map_or(0, |l| l.estimate_bps() / 8);
     let mut incoming: Vec<Row> = status
         .items
         .iter()
@@ -83,14 +163,22 @@ pub fn live(status: &EdgeStatus) -> Live {
         .map(|i| Row {
             id: i.id,
             title: i.title.clone(),
-            meta: if i.have == 0 {
+            meta: if i.have == 0 && i.state != "seeping" {
                 ByteSize(i.size).human()
             } else {
-                format!(
+                let mut s = format!(
                     "{} of {}",
                     ByteSize(i.have).human(),
                     ByteSize(i.size).human()
-                )
+                );
+                if let Some(start) = i.started_at {
+                    let elapsed = u64::try_from(status.now - start).unwrap_or(0);
+                    s.push_str(&format!(" · {} elapsed", human_secs(elapsed)));
+                }
+                if let Some(left) = (i.size.saturating_sub(i.have)).checked_div(rate) {
+                    s.push_str(&format!(" · about {} left", human_secs(left)));
+                }
+                s
             },
             percent: percent(i.have, i.size),
             state: if i.state == "seeping" {
@@ -103,6 +191,25 @@ pub fn live(status: &EdgeStatus) -> Live {
         .collect();
     // Status lists newest first; the seeper works oldest first.
     incoming.reverse();
+    // Waiting items: when they should start, from what's ahead of them.
+    if rate > 0 {
+        let sizes: std::collections::HashMap<i64, u64> = status
+            .items
+            .iter()
+            .map(|i| (i.id, i.size.saturating_sub(i.have)))
+            .collect();
+        let mut ahead = 0u64;
+        for row in &mut incoming {
+            let left = sizes.get(&row.id).copied().unwrap_or(0);
+            if row.state == "waiting" && ahead > 0 {
+                row.meta.push_str(&format!(
+                    " · starts in about {}",
+                    human_secs(ahead.checked_div(rate).unwrap_or(0))
+                ));
+            }
+            ahead += left;
+        }
+    }
 
     let library: Vec<Row> = status
         .items
@@ -168,7 +275,10 @@ pub fn live(status: &EdgeStatus) -> Live {
     } else if n > 0 {
         let verb = if n == 1 { "is" } else { "are" };
         let detail = match status.eta_secs() {
-            Some(eta) => format!("About {} to go at the current rate.", human_secs(eta)),
+            Some(eta) => format!(
+                "About {} to go at the recent average rate.",
+                human_secs(eta)
+            ),
             None => "Waiting for the link to open up.".to_owned(),
         };
         (
@@ -221,6 +331,7 @@ pub fn live(status: &EdgeStatus) -> Live {
         paused,
         incoming,
         library,
+        graph: link.and_then(graph),
     }
 }
 
@@ -332,6 +443,7 @@ mod tests {
             state: state.into(),
             size,
             have,
+            started_at: None,
         }
     }
 
@@ -350,6 +462,9 @@ mod tests {
                 base_rtt_ms: Some(40),
                 updated_at: 1000,
                 error: None,
+                history_kbps: vec![100, 300, 160],
+                sample_secs: 2,
+                average_bps: 100_000,
             }),
             now: 1000,
         }
@@ -363,8 +478,16 @@ mod tests {
         ]);
         let v = live(&s);
         assert_eq!(v.headline, "Two things are seeping in.");
-        // 2 MB left at 20 kB/s.
-        assert_eq!(v.detail, "About 1m 40s to go at the current rate.");
+        // 2 MB left at the 100 kbps average (12.5 kB/s), not the current rate.
+        assert_eq!(v.detail, "About 2m 40s to go at the recent average rate.");
+        assert_eq!(v.incoming[0].meta, "1.0 MB of 2.0 MB · about 1m 20s left");
+        assert_eq!(v.incoming[1].meta, "1.0 MB · starts in about 1m 20s");
+        let g = v.graph.unwrap();
+        assert_eq!(g.peak, "Peak 300 kbps");
+        assert_eq!(g.average, "Average 100 kbps");
+        assert_eq!(g.span, "Last 4s");
+        assert_eq!(g.cap_y, Some(2), "cap of 400 kbps near the top");
+        assert!(g.line.starts_with("0.0,"));
         assert_eq!(v.tide_pct, 40);
         assert_eq!(
             v.tide_label,

@@ -290,6 +290,90 @@ mod tests {
         hub.shutdown().await.unwrap();
     }
 
+    type Calls = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// A TubeArchivist stand-in that records `/api/watched/` calls.
+    async fn fake_tubearchivist() -> (String, Calls) {
+        use axum::routing::{get, post};
+        let seen: Calls = Calls::default();
+        let log = seen.clone();
+        let app = axum::Router::new()
+            .route(
+                "/api/video/v1/",
+                get(|| async {
+                    axum::Json(serde_json::json!({"data": {
+                        "youtube_id": "v1", "title": "Clip", "media_url": "/media/v1.mp4",
+                        "channel": {"channel_name": "Chan"}}}))
+                }),
+            )
+            .route("/media/v1.mp4", get(|| async { "video bytes" }))
+            .route(
+                "/api/watched/",
+                post(move |body: String| {
+                    let log = log.clone();
+                    async move {
+                        log.lock().unwrap().push(body);
+                        "{}"
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, seen)
+    }
+
+    #[tokio::test]
+    async fn watched_status_reaches_the_source_when_asked() {
+        let (url, seen) = fake_tubearchivist().await;
+        for sync in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = test_config(dir.path());
+            config
+                .hub
+                .modules
+                .push(seepd_core::ModuleConfig::Tubearchivist(
+                    seepd_core::module::TubeArchivistModule {
+                        name: "tubes".into(),
+                        url: url.clone(),
+                        token: seepd_core::Secret("t".into()),
+                        profile: None,
+                        sync_watched: sync,
+                    },
+                ));
+            let hub = RunningHub::start(&config).await.unwrap();
+            let ids = hub
+                .jobs
+                .submit(&seepd_core::TaskSpec {
+                    module: "tubes".into(),
+                    args: vec!["v1".into()],
+                    profile: None,
+                    priority: Default::default(),
+                    budget: None,
+                })
+                .unwrap();
+            let task = wait_task(&hub, ids[0]).await;
+            assert_eq!(task.state, "ready", "{:?}", task.error);
+            let item = hub.state.feed(0, 10, Duration::ZERO).await.unwrap()[0].item_id;
+            assert_eq!(
+                hub.state.item_source(item).unwrap(),
+                Some(("tubes".to_owned(), "v1".to_owned()))
+            );
+            seen.lock().unwrap().clear();
+            hub.jobs.set_watched(item, true).await.unwrap();
+            hub.jobs.set_watched(9999, true).await.unwrap();
+            let calls = seen.lock().unwrap().clone();
+            if sync {
+                assert_eq!(calls.len(), 1);
+                let body: serde_json::Value = serde_json::from_str(&calls[0]).unwrap();
+                assert_eq!(body, serde_json::json!({"id": "v1", "is_watched": true}));
+            } else {
+                assert!(calls.is_empty(), "off by default");
+            }
+            hub.shutdown().await.unwrap();
+        }
+    }
+
     /// Needs ffmpeg with libopus on PATH; skipped otherwise.
     #[tokio::test]
     async fn profile_transcodes_with_ffmpeg() {

@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use reqwest::{Client, RequestBuilder};
 use seepd_core::ItemMeta;
 use seepd_core::api::Entry;
@@ -89,6 +89,21 @@ impl TubeArchivist {
             }
         }
         Ok(out)
+    }
+
+    /// Marks a video watched or unwatched.
+    pub async fn set_watched(&self, id: &str, watched: bool) -> Result<()> {
+        if id.contains(':') {
+            bail!("{id} is a folder, not a video");
+        }
+        http::send(
+            self.http
+                .post(http::join(&self.base, "/api/watched/"))
+                .header("Authorization", format!("Token {}", self.token))
+                .json(&serde_json::json!({"id": id, "is_watched": watched})),
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn fetch(&self, id: &str, dir: &Path) -> Result<Fetched> {
@@ -181,6 +196,14 @@ mod tests {
         axum::Json(json!({"data": video(n)})).into_response()
     }
 
+    async fn watched(h: HeaderMap, axum::Json(body): axum::Json<Value>) -> StatusCode {
+        if ok(&h) && body == json!({"id": "vid4", "is_watched": true}) {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_REQUEST
+        }
+    }
+
     async fn media(h: HeaderMap) -> impl IntoResponse {
         if !ok(&h) {
             return StatusCode::FORBIDDEN.into_response();
@@ -193,7 +216,8 @@ mod tests {
         let app = Router::new()
             .route("/api/video/", get(videos))
             .route("/api/video/{id}/", get(one))
-            .route("/media/ch/{file}", get(media));
+            .route("/media/ch/{file}", get(media))
+            .route("/api/watched/", axum::routing::post(watched));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -203,6 +227,7 @@ mod tests {
             url: format!("http://{addr}/"),
             token: Secret("tkn".into()),
             profile: None,
+            sync_watched: true,
         })
         .unwrap();
 
@@ -221,5 +246,12 @@ mod tests {
         assert_eq!(got.meta.collection.as_deref(), Some("socials"));
         assert_eq!(got.meta.series.as_deref(), Some("Even Ch"));
         assert_eq!(got.meta.duration_secs, Some(90));
+
+        m.set_watched("vid4", true).await.unwrap();
+        assert!(
+            m.set_watched("vid4", false).await.is_err(),
+            "mock only accepts true"
+        );
+        assert!(m.set_watched("channel:x", true).await.is_err());
     }
 }

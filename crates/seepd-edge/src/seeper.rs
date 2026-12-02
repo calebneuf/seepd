@@ -41,6 +41,8 @@ const RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 const UNPAIRED_RECHECK: Duration = Duration::from_secs(30);
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 const OFFLINE_HEARTBEAT: Duration = Duration::from_secs(5);
+/// How often watched items are checked against the delete policy.
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// How often queued requests are checked for when nobody wakes the seeper.
 const DELIVER_EVERY: Duration = Duration::from_secs(5);
 /// How often the hub is asked how requested tasks are doing.
@@ -80,6 +82,28 @@ impl Drop for BusyGuard<'_> {
 impl Edge {
     /// Seeps until `shutdown` completes, reconnecting after failures.
     pub(crate) async fn seep_until(&self, shutdown: impl Future<Output = ()>) {
+        // Storage clean-up runs whether or not the hub is reachable.
+        tokio::select! {
+            () = self.seep_loop(shutdown) => {}
+            never = self.sweep_storage() => match never {},
+        }
+    }
+
+    /// Applies the delete-after-watching policy every [`SWEEP_EVERY`].
+    async fn sweep_storage(&self) -> Infallible {
+        loop {
+            let config = self.config.clone();
+            match tokio::task::spawn_blocking(move || crate::storage::sweep(&config)).await {
+                Ok(Ok(0)) => {}
+                Ok(Ok(n)) => tracing::info!(deleted = n, "deleted watched items"),
+                Ok(Err(e)) => tracing::warn!("storage sweep failed: {e:#}"),
+                Err(e) => tracing::warn!("storage sweep panicked: {e}"),
+            }
+            tokio::time::sleep(SWEEP_EVERY).await;
+        }
+    }
+
+    async fn seep_loop(&self, shutdown: impl Future<Output = ()>) {
         tokio::pin!(shutdown);
         let mut backoff = RETRY_MIN;
         let mut warned_unpaired = false;
@@ -231,6 +255,9 @@ impl Edge {
             base_rtt_ms: None,
             updated_at: crate::governor::unix_now(),
             error: Some(format!("{err:#}")),
+            history_kbps: Vec::new(),
+            sample_secs: 0,
+            average_bps: 0,
         };
         let saved = serde_json::to_string(&stats)
             .map_err(anyhow::Error::from)
@@ -332,8 +359,13 @@ impl Edge {
     }
 
     fn set_item_state(&self, item_id: i64, state: &str) -> Result<()> {
+        // Never revive an item deleted from the page meanwhile.
         self.db().execute(
-            "UPDATE items SET state = ?2 WHERE id = ?1",
+            "UPDATE items SET state = ?2,
+               started_at = CASE WHEN ?2 = 'seeping' THEN coalesce(started_at, unixepoch())
+                            ELSE started_at END,
+               completed_at = CASE WHEN ?2 = 'complete' THEN unixepoch() ELSE completed_at END
+             WHERE id = ?1 AND state != 'evicted'",
             params![item_id, state],
         )?;
         Ok(())
