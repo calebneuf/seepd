@@ -1,0 +1,7 @@
+- name: Cache Rust builds
+  uses: Swatinem/rust-cache@v2
+  with:
+    # Same key as release-cache.yml, which keeps it warm from main: caches
+    # made on a tag are not visible to the next tag.
+    shared-key: dist-${{ join(matrix.targets, '-') }}
+    save-if: false

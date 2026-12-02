@@ -1,0 +1,68 @@
+name: Release build cache
+
+# Keeps compiled dependencies cached for release.yml.
+#
+# Releases run on tags, and a cache saved on one tag can't be read by the
+# next one; caches saved on main can. So this builds each release target
+# from main, exactly as release.yml does (same runner, same `dist build`),
+# and saves the cache under the key release.yml restores
+# (.github/build-setup.yml). Dependencies then compile once, not per release.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.lock
+      - dist-workspace.toml
+      - .github/build-setup.yml
+      - .github/workflows/release-cache.yml
+  # Unused caches are evicted after a week.
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cache
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    name: warm (${{ join(matrix.targets, ', ') }})
+    strategy:
+      fail-fast: false
+      # Mirrors the artifacts matrix dist computes (`dist manifest`).
+      matrix:
+        include:
+          - targets: [aarch64-apple-darwin]
+            runner: macos-15
+            install: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+          - targets: [aarch64-unknown-linux-gnu]
+            runner: ubuntu-22.04-arm
+            install: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+          - targets: [x86_64-apple-darwin]
+            runner: macos-15-intel
+            install: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+          - targets: [x86_64-pc-windows-msvc]
+            runner: windows-2022
+            install: irm https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.ps1 | iex
+          - targets: [x86_64-unknown-linux-gnu]
+            runner: ubuntu-22.04
+            install: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-installer.sh | sh
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: enable windows longpaths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: dist-${{ join(matrix.targets, '-') }}
+      - name: Install dist
+        run: ${{ matrix.install }}
+      - name: Build like a release
+        run: dist build --artifacts=local --target=${{ join(matrix.targets, ',') }}
