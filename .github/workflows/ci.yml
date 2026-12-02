@@ -26,7 +26,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --all-targets --locked --message-format=short 2>&1 | tee clippy.log
+          cargo clippy --all-targets --locked --color never --message-format=short 2>&1 | tee clippy.log
       # Logs need a GitHub login; annotations don't. Show findings there.
       - name: Clippy findings as annotations
         if: failure()
